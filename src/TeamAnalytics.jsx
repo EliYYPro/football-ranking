@@ -1,11 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams, Link } from 'react-router-dom'
 import { supabase } from './supabase'
 import { TEAM_COLORS, fullName } from './TeamBuilder'
 import { isGuestPlayer } from './guestPlayers'
 
-const avatarFallback = (name = 'Player') =>
-  `https://ui-avatars.com/api/?name=${encodeURIComponent(name)}&background=071426&color=ffffff&size=128&bold=true`
+import {avatarFallback, loadPages} from './field'
 
 const formatDate = (date) => {
   if (!date) return '—'
@@ -87,10 +86,10 @@ function buildAnalytics(sessions, assignments, players) {
   return { pairs, playerStats, playerMap }
 }
 
-export default function TeamAnalytics({ players = [], publicView = false, personalOnly = false, initialPlayerId = null, onOpenPersonal = null }) {
+export default function TeamAnalytics({ players = [], publicView = false, personalOnly = false, initialPlayerId = null, initialRange = "all", onOpenPersonal = null }) {
   const navigate = useNavigate()
   const [publicPlayers, setPublicPlayers] = useState([])
-  const visiblePlayers = (publicView ? publicPlayers : players).filter(p => !isGuestPlayer(p))
+  const visiblePlayers = useMemo(()=>(publicView ? publicPlayers : players).filter(p => !isGuestPlayer(p)),[publicView, publicPlayers, players])
   const [sessions, setSessions] = useState([])
   const [assignments, setAssignments] = useState([])
   const [roundAppearances, setRoundAppearances] = useState({})
@@ -98,14 +97,20 @@ export default function TeamAnalytics({ players = [], publicView = false, person
   const [redCardsReady, setRedCardsReady] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
-  const [range, setRange] = useState('all')
-  const [selectedPlayerId, setSelectedPlayerId] = useState(() => initialPlayerId || new URLSearchParams(window.location.search).get('playerId') || '')
+  const [params, setParams] = useSearchParams()
+  const raw = publicView ? params.get('range') : initialRange
+  const [adminRange, setAdminRange] = useState(initialRange)
+  const [adminId, setAdminId] = useState(initialPlayerId || '')
+  const range = publicView ? (['5','10'].includes(raw) ? raw : 'all') : adminRange
+  const selectedPlayerId = publicView ? params.get('playerId') || '' : adminId
+  const setRange = v => publicView ? setParams(prev=>{prev.set('range',v);return prev}, {replace:true}) : setAdminRange(v)
+  const setSelectedPlayerId = v => publicView ? setParams(prev=>{prev.set('playerId',v);return prev}, {replace:true}) : setAdminId(v)
 
   useEffect(() => {
     let cancelled = false
     async function loadRedCards() {
       const [resultsRes, roundsRes] = await Promise.all([
-        supabase.from('results').select('player_id,round_id,red_card'),
+        loadPages(()=>supabase.from('results').select('player_id,round_id,red_card').eq('red_card',true).order('round_id').order('player_id')),
         supabase.from('rounds').select('id,round_number'),
       ])
       if (cancelled) return
@@ -125,20 +130,20 @@ export default function TeamAnalytics({ players = [], publicView = false, person
       const { data: leaders } = await supabase.from('leaderboard').select('id, rounds_played')
       setRoundAppearances(Object.fromEntries((leaders || []).map(p => [p.id, Number(p.rounds_played || 0)])))
       if (publicView) {
-        const { data, error: archiveError } = await supabase.from('public_team_archive').select('*').order('round_number', { ascending: false, nullsFirst: false }).order('session_date', { ascending: false })
+        const { data, error: archiveError } = await supabase.from('public_team_archive').select('session_id,round_number,session_date,selected_count,team_color,team_position,player_id,player_name,player_photo_url,is_guest').order('round_number', { ascending: false, nullsFirst: false }).order('session_date', { ascending: false })
         if (archiveError) { setError(archiveError.message || 'שגיאה בטעינת הנתונים הציבוריים'); setSessions([]); setAssignments([]) }
         else {
           const rows = data || []
           setSessions([...new Map(rows.map(row => [row.session_id, { id: row.session_id, round_number: row.round_number, session_date: row.session_date, selected_count: row.selected_count, preferred_team_size: row.preferred_team_size, team_count: row.team_count, balance_score: row.balance_score }])).values()].sort((a,b) => (b.round_number || 0)-(a.round_number || 0)))
           setAssignments(rows.map(row => ({ session_id: row.session_id, player_id: row.player_id, team_color: row.team_color, team_position: row.team_position })))
-          setPublicPlayers([...new Map(rows.map(row => [row.player_id, { id: row.player_id, name: row.player_name, photo_url: row.player_photo_url, is_guest: row.is_guest || false, guest_level: row.guest_level ?? null }])).values()])
+          setPublicPlayers([...new Map(rows.map(row => [row.player_id, { id: row.player_id, name: row.player_name, photo_url: row.player_photo_url, is_guest: row.is_guest || false, guest_level: null }])).values()])
         }
         setLoading(false)
         return
       }
       const [sessionsRes, assignmentsRes] = await Promise.all([
         supabase.from('training_sessions').select('*').eq('status', 'confirmed').order('round_number', { ascending: false, nullsFirst: false }).order('session_date', { ascending: false }),
-        supabase.from('training_assignments').select('*'),
+        loadPages(()=>supabase.from('training_assignments').select('*').order('session_id').order('player_id')),
       ])
 
       if (sessionsRes.error || assignmentsRes.error) {
@@ -171,17 +176,21 @@ export default function TeamAnalytics({ players = [], publicView = false, person
   )
 
   useEffect(() => {
-    if (!selectedPlayerId && analytics.playerStats.length) {
+    if (personalOnly && !loading && !selectedPlayerId && analytics.playerStats.length) {
       setSelectedPlayerId(analytics.playerStats[0].player.id)
-    } else if (selectedPlayerId && !analytics.playerStats.some(x => x.player.id === selectedPlayerId)) {
-      setSelectedPlayerId(analytics.playerStats[0]?.player.id || '')
     }
-  }, [analytics.playerStats, selectedPlayerId])
+  }, [analytics.playerStats, selectedPlayerId, personalOnly, loading])
 
   const selectedStats = analytics.playerStats.find(x => x.player.id === selectedPlayerId) || null
-  const averagePlayers = filteredSessions.length ? Math.round((filteredAssignments.length / filteredSessions.length) * 10) / 10 : 0
+  const averagePlayers = filteredSessions.length ? Math.round((analytics.playerStats.reduce((sum,p)=>sum+p.appearances,0) / filteredSessions.length) * 10) / 10 : 0
   const activePlayerCount = analytics.playerStats.filter(x => x.appearances > 0).length
   const topPairs = analytics.pairs.slice(0, 12)
+  // Compare to all confirmed lineups, even when the view is filtered to five rounds.
+  const firstPairs = useMemo(()=>{
+    if (sessions.length<2 || !sessions[0].round_number) return []
+    const all = buildAnalytics(sessions,assignments,visiblePlayers)
+    return all.pairs.filter(p=>p.count===1 && p.lastRound===Number(sessions[0].round_number))
+  },[sessions,assignments,publicPlayers,players,publicView])
   const redCounts = useMemo(() => {
     const validRounds = new Set(filteredSessions.map(s => Number(s.round_number)))
     const counts = new Map()
@@ -228,8 +237,8 @@ export default function TeamAnalytics({ players = [], publicView = false, person
           <span>טווח</span>
           <select value={range} onChange={e => setRange(e.target.value)}>
             <option value="all">כל העונה</option>
-            <option value="10">10 מחזורים אחרונים</option>
-            <option value="5">5 מחזורים אחרונים</option>
+            <option value="10">10 חלוקות אחרונות</option>
+            <option value="5">5 חלוקות אחרונות</option>
           </select>
         </label>
       </div>
@@ -238,11 +247,17 @@ export default function TeamAnalytics({ players = [], publicView = false, person
 
       {!personalOnly && <div className="analytics-kpis">
         <div className="card analytics-kpi analytics-kpi-blue"><span className="analytics-kpi-icon" aria-hidden="true">⚽</span><span>חלוקות מאושרות</span><b>{filteredSessions.length}</b></div>
-        <div className="card analytics-kpi analytics-kpi-green"><span className="analytics-kpi-icon" aria-hidden="true">👥</span><span>שחקנים שהשתתפו</span><b>{activePlayerCount}</b></div>
-        <div className="card analytics-kpi analytics-kpi-purple"><span className="analytics-kpi-icon" aria-hidden="true">📊</span><span>ממוצע שחקנים למחזור</span><b>{averagePlayers}</b></div>
+        <div className="card analytics-kpi analytics-kpi-green"><span className="analytics-kpi-icon" aria-hidden="true">👥</span><span>שחקנים ללא מזדמנים</span><b>{activePlayerCount}</b></div>
+        <div className="card analytics-kpi analytics-kpi-purple"><span className="analytics-kpi-icon" aria-hidden="true">📊</span><span>ממוצע ללא מזדמנים</span><b>{averagePlayers}</b></div>
         <div className="card analytics-kpi analytics-kpi-amber"><span className="analytics-kpi-icon" aria-hidden="true">🤝</span><span>צמדים ששיחקו יחד</span><b>{analytics.pairs.length}</b></div>
       </div>}
 
+      {firstPairs.length>0 && !personalOnly && <section className="card vra-debut">
+        <span className="eyebrow">מחזור {sessions[0].round_number}</span>
+        <h2>{firstPairs.length} צמדים חדשים</h2>
+        <p>פעם ראשונה יחד לפי החלוקות שאושרו עד היום.</p>
+        <details><summary>לכל הצמדים</summary>{firstPairs.map(p=><div key={p.key}>{fullName(p.a)} · {fullName(p.b)}</div>)}</details>
+      </section>}
       {!personalOnly && <div className="analytics-grid analytics-pairs-single">
         <div className="card analytics-pairs-card">
           <div className="analytics-card-head">
@@ -283,22 +298,24 @@ export default function TeamAnalytics({ players = [], publicView = false, person
         <div className="analytics-player-selector">
           <div><span className="eyebrow">שחקן</span><h2>ניתוח אישי</h2></div>
           <select value={selectedPlayerId} onChange={e => setSelectedPlayerId(e.target.value)}>
+            {!selectedStats && <option value={selectedPlayerId}>אין נתונים לשחקן בטווח הזה</option>}
             {analytics.playerStats.map(stat => <option key={stat.player.id} value={stat.player.id}>{fullName(stat.player)}</option>)}
           </select>
         </div>
 
-        {!selectedStats ? <div className="empty">בחר שחקן להצגת נתונים.</div> : (
+        {!selectedStats ? <div className="empty">אין שיבוצים לשחקן בטווח הזה. אפשר לבחור שחקן או טווח אחר.</div> : (
           <>
             <div className="analytics-player-summary">
               <div className="analytics-selected-player">
                 <img src={selectedStats.player.photo_url || avatarFallback(fullName(selectedStats.player))} alt="" />
-                <div><h3>{fullName(selectedStats.player)}</h3><span>{selectedStats.appearances} הופעות בטווח שנבחר</span>{redCardsReady && <span className="analytics-player-red-cards">🟥 {redCounts.get(selectedStats.player.id) || 0} כרטיסים אדומים בטווח הנבחר</span>}</div>
+                <div><h3>{fullName(selectedStats.player)}</h3><span>{selectedStats.appearances} שיבוצים בטווח שנבחר</span>{redCardsReady && <span className="analytics-player-red-cards">🟥 {redCounts.get(selectedStats.player.id) || 0} כרטיסים אדומים בטווח הנבחר</span>}</div>
               </div>
+              {publicView && roundAppearances[selectedPlayerId] != null && <Link className="vra-link" to={"/player/"+selectedPlayerId}>לכרטיס השחקן ולתוצאות ←</Link>}
               <div className="analytics-mini-kpis">
-                <div><b>{roundAppearances[selectedStats.player.id] ?? 0}</b><span>השתתפות במחזורי הליגה</span></div>
+                <div><b>{roundAppearances[selectedStats.player.id] ?? 0}</b><span>תוצאות בכל העונה</span></div>
                 <div><b>{selectedStats.uniqueTeammates}</b><span>חברים שונים לקבוצה</span></div>
                 <div><b>{selectedStats.teammates[0]?.count || 0}</b><span>מקסימום עם אותו שחקן</span></div>
-                <div><b>{selectedSessions.length}</b><span>מחזורים מתועדים</span></div>
+                <div><b>{selectedSessions.length}</b><span>חלוקות בטווח</span></div>
               </div>
             </div>
 
@@ -351,8 +368,8 @@ export default function TeamAnalytics({ players = [], publicView = false, person
           <div className="analytics-participation-list">
             {analytics.playerStats.map(stat => (
               <button type="button" className={selectedPlayerId === stat.player.id ? 'selected' : ''} key={stat.player.id} onClick={() => {
-                if (onOpenPersonal) onOpenPersonal(stat.player.id)
-                else navigate('/personal-analysis?playerId=' + encodeURIComponent(stat.player.id))
+                if (onOpenPersonal) onOpenPersonal(stat.player.id,range)
+                else navigate('/personal-analysis?playerId=' + encodeURIComponent(stat.player.id)+'&range='+range)
               }}>
                 <span className="analytics-person"><img src={stat.player.photo_url || avatarFallback(fullName(stat.player))} alt="" /><b>{fullName(stat.player)}</b></span>
                 <span><b>{stat.appearances}</b><small>הופעות</small>{redCardsReady && redCounts.get(stat.player.id) > 0 && <small className="red-card-small">🟥 {redCounts.get(stat.player.id)}</small>}</span>

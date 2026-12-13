@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { BrowserRouter, Routes, Route, Link, NavLink, useNavigate, useParams } from 'react-router-dom'
+import { BrowserRouter, Routes, Route, Link, NavLink, useNavigate, useParams, useSearchParams, useLocation } from 'react-router-dom'
 import { supabase } from './supabase'
 import TeamBuilder, { RatingEditor, TeamHistoryPanel, TEAM_COLORS, overallRating, ratingLevelClass, hasTeamDraft, CoachAvatar, GuestAvatar } from './TeamBuilder'
 import TeamAnalytics from './TeamAnalytics'
@@ -9,8 +9,10 @@ import { readDraft as readSavedDraft, saveDraft, clearDraft, formatDraftTime } f
 import './styles.css'
 import './premium-v2.css'
 
-const avatarFallback = (name = 'Player') =>
-  `https://ui-avatars.com/api/?name=${encodeURIComponent(name)}&background=071426&color=ffffff&size=256&bold=true`
+import './field.css'
+import { LeagueLeaders, Portrait } from './LeagueLeaders'
+import { Icon, Kit } from './FieldKit'
+import { avatarFallback, buildRankMap, compareLeaderboard, today, loadPages } from './field'
 
 const formatDate = (date) => {
   if (!date) return ''
@@ -35,19 +37,6 @@ const joinPlayerName = (first, last) => [first?.trim(), last?.trim()].filter(Boo
 
 const isCoach = (p) => String(p?.name || '').trim().replace(/\s+/g, ' ') === 'דניאל לשר'
 const coachLast = (a,b) => Number(isCoach(a)) - Number(isCoach(b))
-const compareLeaderboard = (a, b) =>
-  (Number(b.total_points) - Number(a.total_points)) ||
-  (Number(b.total_wins) - Number(a.total_wins)) ||
-  String(a.name || '').localeCompare(String(b.name || ''), 'he')
-
-const buildRankMap = (items) => {
-  const sorted = [...items].sort(compareLeaderboard)
-  return sorted.reduce((acc, item, index) => {
-    acc[item.id] = index + 1
-    return acc
-  }, {})
-}
-
 function TrendArrow({ trend }) {
   if (trend === 'up') return <span className="trend-arrow up" title="עלה בדירוג">▲</span>
   if (trend === 'down') return <span className="trend-arrow down" title="ירד בדירוג">▼</span>
@@ -73,24 +62,20 @@ function LeagueLogo({ markOnly = false }) {
 }
 
 function Shell({ children }) {
-  return (
-    <div className="app-shell">
-      <header className="topbar">
-        <Link to="/" className="brand"><LeagueLogo /></Link>
-        <nav className="topbar-actions" aria-label="ניווט ראשי">
-          <NavLink end to="/" className={({isActive}) => `site-nav-link ${isActive ? 'active' : ''}`}>ראשי</NavLink>
-          <NavLink to="/archive" className={({isActive}) => `site-nav-link ${isActive ? 'active' : ''}`}>ארכיון</NavLink>
-          <NavLink to="/statistics" className={({isActive}) => `site-nav-link ${isActive ? 'active' : ''}`}>נתונים וסטטיסטיקות</NavLink>
-          <NavLink to="/personal-analysis" className={({isActive}) => `site-nav-link ${isActive ? 'active' : ''}`}>ניתוח אישי</NavLink>
-          <NavLink to="/admin" className={({isActive}) => `site-nav-link ${isActive ? 'active' : ''}`}>ניהול</NavLink>
-        </nav>
-      </header>
-      {children}
-      <footer>{FOOTER_TEXT}</footer>
-    </div>
-  )
+  const {pathname} = useLocation()
+  React.useLayoutEffect(()=>{ if (pathname!=='/') window.scrollTo({top:0,behavior:'instant'}) },[pathname])
+  const routes = [['/', 'cal', 'מחזור'], ['/archive','story','ארכיון'], ['/statistics','table','נתונים'], ['/personal-analysis','award','אישי'], ['/admin','admin','ניהול']]
+  return <div className="app-shell vra">
+    <header className="vra-head">
+      <Link className="vra-mark" to="/"><span>VRA</span><div>ותיקי רמת אפעל<small>ליגת הכדורגל　·　עונת 2026/27</small></div></Link>
+      <nav className="vra-nav" aria-label="ניווט ראשי">{routes.map(([to,icon,title])=>
+        <NavLink end key={to} to={to}><Icon name={icon}/>{title}</NavLink>)}</nav>
+      <Link className="vra-season" to="/archive?view=teams">חיפוש חולצה <Icon name="arrow" size={16}/></Link>
+    </header>
+    {children}
+    <footer>{FOOTER_TEXT}</footer>
+  </div>
 }
-
 
 function PhotoLightbox({ url, alt = '', onClose }) {
   useEffect(() => {
@@ -109,7 +94,10 @@ function PhotoLightbox({ url, alt = '', onClose }) {
 }
 
 function PublicArchive() {
-  const [mode, setMode] = useState('photos')
+  const [params, updateParams] = useSearchParams()
+  const [findPlayer, setFindPlayer] = useState('')
+  const mode = ['teams','stats'].includes(params.get('view')) ? params.get('view') : 'photos'
+  const setMode = view => updateParams({view}, {replace:true})
   const [rounds, setRounds] = useState([])
   const [sessions, setSessions] = useState([])
   const [assignments, setAssignments] = useState([])
@@ -123,7 +111,7 @@ function PublicArchive() {
       setLoading(true)
       const [roundsRes, teamArchiveRes] = await Promise.all([
         supabase.from('rounds').select('*').order('round_number', { ascending: false }),
-        supabase.from('public_team_archive').select('*').order('round_number', { ascending: false, nullsFirst: false }).order('session_date', { ascending: false }),
+        loadPages(() => supabase.from('public_team_archive').select('session_id,round_number,session_date,selected_count,team_color,team_position,player_id,player_name,player_photo_url,is_guest').order('round_number', { ascending: false, nullsFirst: false }).order('session_date', { ascending: false }).order('session_id').order('player_id')),
       ])
       const err = roundsRes.error || teamArchiveRes.error
       if (err) setError(err.message || 'שגיאה בטעינת הארכיון')
@@ -136,9 +124,7 @@ function PublicArchive() {
             id: row.session_id,
             round_number: row.round_number,
             session_date: row.session_date,
-            preferred_team_size: row.preferred_team_size,
             selected_count: row.selected_count,
-            balance_score: row.balance_score,
           })
         }
       })
@@ -148,7 +134,7 @@ function PublicArchive() {
         player_id: row.player_id,
         team_color: row.team_color,
         team_position: row.team_position,
-        player: { id: row.player_id, name: row.player_name, photo_url: row.player_photo_url, is_guest: row.is_guest || false, guest_level: row.guest_level ?? null },
+        player: { id: row.player_id, name: row.player_name, photo_url: row.player_photo_url, is_guest: row.is_guest || false, guest_level: null },
       })))
       setLoading(false)
     }
@@ -169,7 +155,7 @@ function PublicArchive() {
 
   function downloadTeamsImage(session, rows) {
     const colors = TEAM_COLORS.filter(t => rows.some(r => r.team_color === t.key))
-    const namesByColor = colors.map(t => ({ name: t.name, players: rows.filter(r => r.team_color === t.key).sort((a,b) => (a.team_position || 0) - (b.team_position || 0)).map(r => isGuestPlayer(r.player) ? `שחקן מזדמן (רמה ${guestLevel(r.player)})` : r.player?.name || 'שחקן') }))
+    const namesByColor = colors.map(t => ({ name: t.name, players: rows.filter(r => r.team_color === t.key).sort((a,b) => (a.team_position || 0) - (b.team_position || 0)).map(r => isGuestPlayer(r.player) ? 'שחקן מזדמן' : r.player?.name || 'שחקן') }))
     const canvas = document.createElement('canvas')
     const width = 1080
     const columns = 2, gap = 24, cardWidth = 496, cardTop = 170
@@ -187,7 +173,7 @@ function PublicArchive() {
     ctx.fillStyle = '#8cc7f2'; ctx.font = '26px Arial'
     ctx.fillText('מחזור ' + (session.round_number || '') + ' • ' + formatDate(session.session_date),1020,114)
     const fills = { pink:'#fa419f',blue:'#1288d0',cyan:'#59d8ec',white:'#ecf3f8',yellow:'#f9d748',green:'#3dc780' }
-    colors.forEach((team,i) => {
+    namesByColor.forEach((team,i) => {
       const x = i % 2 === 0 ? 560 : 24
       const y = cardTop + Math.floor(i/2) * (cardHeight + gap)
       ctx.fillStyle = '#10283b';ctx.fillRect(x,y,cardWidth,cardHeight)
@@ -243,6 +229,14 @@ function PublicArchive() {
           </div>
         ) : (
           <div className="public-team-history">
+            {!!sessions.length && <div className="vra-finder vra-box">
+              <div className="vra-title"><h2>מה צבע החולצה שלי?</h2><span>מחזור {sessions[0].round_number}</span></div>
+              <label className="vra-search"><Icon name="search"/><input type="search" aria-label="חיפוש בחלוקה האחרונה" placeholder="חיפוש שם בחלוקה האחרונה" value={findPlayer} onChange={e=>setFindPlayer(e.target.value)}/></label>
+              {findPlayer.trim() && (()=>{
+                const matches = assignments.filter(a=>a.session_id===sessions[0].id && guestDisplayName(a.player).toLowerCase().includes(findPlayer.trim().toLowerCase()))
+                return <div className="vra-hits" role="status">{matches.length ? matches.map(a=><div key={a.player_id}><i className={'vra-'+a.team_color}/>{guestDisplayName(a.player)} · <b>{TEAM_COLORS.find(t=>t.key===a.team_color)?.name}</b></div>) : 'אין התאמה בחלוקה האחרונה'}</div>
+              })()}
+            </div>}
             {sessions.length === 0 ? <div className="empty card">עדיין אין חלוקות קבוצות מאושרות.</div> : sessions.map(session => {
               const rows = assignments.filter(a => a.session_id === session.id)
               return (
@@ -254,7 +248,7 @@ function PublicArchive() {
                   {canEditTeams && <Link className="secondary tb-share-teams" to={`/admin?editTeamSession=${encodeURIComponent(session.id)}`}>✎ ערוך חלוקת כוחות</Link>}
                   <button type="button" className="secondary tb-share-teams" onClick={() => downloadTeamsImage(session, rows)}>הורד תמונת קבוצות</button>
                   <button type="button" className="secondary tb-share-teams" onClick={() => {
-                    const text = 'חלוקת קבוצות – מחזור ' + (session.round_number || '') + '\\n' + TEAM_COLORS.filter(team => rows.some(r => r.team_color === team.key)).map(team => team.name + ': ' + rows.filter(r => r.team_color === team.key).map(r => isGuestPlayer(r.player) ? `שחקן מזדמן (רמה ${guestLevel(r.player)})` : r.player?.name || 'שחקן').join(', ')).join('\\n')
+                    const text = 'חלוקת קבוצות – מחזור ' + (session.round_number || '') + '\\n' + TEAM_COLORS.filter(team => rows.some(r => r.team_color === team.key)).map(team => team.name + ': ' + rows.filter(r => r.team_color === team.key).map(r => isGuestPlayer(r.player) ? 'שחקן מזדמן' : r.player?.name || 'שחקן').join(', ')).join('\\n')
                     window.open('https://wa.me/?text=' + encodeURIComponent(text), '_blank', 'noopener,noreferrer')
                   }}>שיתוף החלוקה בוואטסאפ</button><div className="public-team-grid">
                     {TEAM_COLORS.filter(team => rows.some(r => r.team_color === team.key)).map(team => (
@@ -263,7 +257,7 @@ function PublicArchive() {
                         {rows.filter(r => r.team_color === team.key).sort((a,b) => (a.team_position || 0) - (b.team_position || 0)).map(row => (
                           <div className="public-team-player" key={row.player_id}>
                             <img src={row.player?.photo_url || avatarFallback(row.player?.name)} alt="" />
-                            <span>{guestDisplayName(row.player) || 'שחקן'}{isGuestPlayer(row.player) && <small className="guest-archive-note"> · מזדמן {guestLevel(row.player)}</small>}</span>
+                            <span>{guestDisplayName(row.player) || 'שחקן'}</span>
                           </div>
                         ))}
                       </div>
@@ -282,6 +276,7 @@ function PublicArchive() {
 
 function usePublicHomeData() {
   const [leaderboard, setLeaderboard] = useState([])
+  const [lineup, setLineup] = useState([])
   const [latestRound, setLatestRound] = useState(null)
   const [recentRounds, setRecentRounds] = useState([])
   const [trendMap, setTrendMap] = useState({})
@@ -293,11 +288,16 @@ function usePublicHomeData() {
     setLoading(true)
     setError('')
 
-    const [leadersRes, roundsRes] = await Promise.all([
+    const [leadersRes, roundsRes, lineups] = await Promise.all([
       supabase.from('leaderboard').select('*'),
       supabase.from('rounds').select('*').order('round_number', { ascending: false }).limit(6),
+      supabase.from('public_team_archive').select('session_id,round_number,session_date,team_color,selected_count')
+        .order('round_number',{ascending:false,nullsFirst:false}).order('session_date',{ascending:false}).limit(64),
     ])
 
+    const teamRows = lineups.data || []
+    setLineup(teamRows.filter(r => r.session_id === teamRows[0]?.session_id))
+    if (lineups.error) setError('לא ניתן לטעון חלוקות כרגע.')
     const baseError = leadersRes.error || roundsRes.error
     if (baseError) {
       setError(baseError.message || 'שגיאה בטעינת הנתונים')
@@ -359,7 +359,7 @@ function usePublicHomeData() {
   }
 
   useEffect(() => { load() }, [])
-  return { leaderboard, latestRound, latestRoundResults, recentRounds, trendMap, loading, error, reload: load }
+  return { lineup, leaderboard, latestRound, latestRoundResults, recentRounds, trendMap, loading, error, reload: load }
 }
 
 function PublicStatistics() {
@@ -371,190 +371,104 @@ function PublicPersonalAnalysis() {
 }
 
 function Home() {
-  const { leaderboard, latestRound, latestRoundResults, recentRounds, trendMap, loading, error } = usePublicHomeData()
-  const [lightbox, setLightbox] = useState(null)
-  const leadingScore = leaderboard.length ? Math.max(...leaderboard.map(p => Number(p.total_points || 0))) : null
-
-  return (
-    <Shell>
-      <main className="page home-page home-v2">
-        <section className="hero home-v2-hero">
-          <div className="stadium-lights stadium-lights-left" aria-hidden="true" />
-          <div className="stadium-lights stadium-lights-right" aria-hidden="true" />
-          <div className="hero-copy">
-            <div className="hero-kicker">ליגת הכדורגל</div>
-            <h1>ותיקי רמת אפעל</h1>
-            <div className="home-hero-subtitle">הליגה שלנו. הקצב שלנו. כל מחזור סיפור חדש.</div>
-            <div className="season-ribbon">עונת 2026/27</div>
-            <p>עונת הכדורגל של ותיקי רמת אפעל • הדירוג והמחזורים מתעדכנים אוטומטית</p>
-            <div className="home-hero-actions">
-              <a className="home-hero-action-primary" href="#league-standings">לצפייה בטבלת הליגה <span aria-hidden="true">←</span></a>
-              <Link className="home-hero-action-secondary" to="/archive">לארכיון המחזורים</Link>
-            </div>
-          </div>
-          <div className="hero-visual" aria-hidden="true">
-            <div className="hero-ball"><span>VRA</span></div>
-            <div className="hero-crest"><LeagueLogo markOnly /></div>
-          </div>
-        </section>
-
-        <section className="home-scoreboard" aria-label="הליגה במספרים">
-          <div className="home-score-tile home-score-blue">
-            <span className="home-score-icon" aria-hidden="true">⚽</span>
-            <div><strong>{leaderboard.length || (loading ? '—' : '0')}</strong><span>שחקנים בדירוג</span></div>
-          </div>
-          <div className="home-score-tile home-score-cyan">
-            <span className="home-score-icon" aria-hidden="true">▣</span>
-            <div><strong>{latestRound ? latestRound.round_number : '—'}</strong><span>מחזור אחרון</span></div>
-          </div>
-          <div className="home-score-tile home-score-gold">
-            <span className="home-score-icon" aria-hidden="true">🏆</span>
-            <div><strong>{leadingScore ?? '—'}</strong><span>ניקוד המוביל בטבלה</span></div>
-          </div>
-          <div className="home-score-tile home-score-purple">
-            <span className="home-score-icon" aria-hidden="true">♙</span>
-            <div><strong>{latestRound ? latestRoundResults.length : '—'}</strong><span>משתתפים במחזור האחרון</span></div>
-          </div>
-        </section>
-
-        <div className="home-feature-grid">
-        {latestRound && (
-          <section className="card latest-round-summary" aria-label="סיכום המחזור האחרון">
-            <div className="section-header-public">
-              <div><span className="eyebrow">סיכום המחזור האחרון</span><h2>מחזור {latestRound.round_number} • {formatDate(latestRound.round_date)}</h2></div>
-            </div>
-            <p><b>{latestRound.winner_caption === 'תיקו בין הקבוצות ללא אלופי מחזור' ? 'תיקו בין הקבוצות' : 'אלופי המחזור'}</b> · {latestRoundResults.length} משתתפים · {latestRoundResults.filter(r => r.won).length} מנצחים · {(() => {
-              const winnerPoints = [...new Set(latestRoundResults.filter(r => r.won).map(r => Number(r.points || 0)))]
-              if (!winnerPoints.length) return 'ללא ניקוד למנצחים'
-              if (winnerPoints.length === 1) return `${winnerPoints[0]} ${winnerPoints[0] === 1 ? 'נקודה' : 'נקודות'} לכל מנצח`
-              return `ניקוד למנצח: ${winnerPoints.sort((a,b) => a-b).join('–')} נקודות`
-            })()}</p>
-            {latestRoundResults.some(r => r.won) && <p><b>המנצחים:</b> {latestRoundResults.filter(r=>r.won).map(r=>leaderboard.find(p=>p.id===r.player_id)?.name).filter(Boolean).join(' · ')}</p>}
-          </section>
-        )}
-
-        {latestRound?.winner_photo_url && (
-          <section className="winner-card card">
-            <button type="button" className="winner-photo-button" onClick={() => setLightbox({ url: latestRound.winner_photo_url, alt: `זוכי מחזור ${latestRound.round_number}` })}>
-              <img src={latestRound.winner_photo_url} alt={`זוכי מחזור ${latestRound.round_number}`} style={{objectPosition: `center ${latestRound.winner_photo_position ?? 16}%`}} />
-            </button>
-            <div className="winner-copy">
-              <span className="eyebrow">🏆 זוכי השבוע</span>
-              <h2>{latestRound.winner_caption === 'תיקו בין הקבוצות ללא אלופי מחזור' ? 'תיקו בין הקבוצות' : `מחזור ${latestRound.round_number}`}</h2>
-              <p>{latestRound.winner_caption === 'תיקו בין הקבוצות ללא אלופי מחזור' ? `מחזור ${latestRound.round_number} • ללא אלופי מחזור` : 'לחץ על התמונה לצפייה בגודל מלא'}</p>
-              <small>{formatDate(latestRound.round_date)}</small>
-            </div>
-          </section>
-        )}
-
+  const { lineup, leaderboard, latestRound: last, latestRoundResults: results, recentRounds, trendMap, loading, error, reload } = usePublicHomeData()
+  const [photo, setPhoto] = useState(null)
+  const [query, setQuery] = useState('')
+  const [copy, setCopy] = useState('')
+  const location = useLocation()
+  const restored = React.useRef(false)
+  React.useLayoutEffect(()=>{
+    if (loading || restored.current) return
+    restored.current = true
+    try {
+      const prev = JSON.parse(sessionStorage.getItem('vra-table') || 'null')
+      if (prev && (location.state?.restore || prev.key === location.key)) {
+        setQuery(prev.q)
+        requestAnimationFrame(()=>window.scrollTo({top:prev.y,behavior:'instant'}))
+      } else window.scrollTo({top:0,behavior:'instant'})
+    } catch { window.scrollTo({top:0,behavior:'instant'}) }
+  },[loading,location])
+  const ranks = buildRankMap(leaderboard)
+  const featuredIds = new Set(leaderboard.slice(0,5).map(p=>p.id))
+  const shown = leaderboard.filter(p=>p.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))
+  const current = lineup[0]
+  const live = Number(current?.round_number) > Number(last?.round_number || 0)
+  const number = live ? current.round_number : last?.round_number
+  const date = live ? current.session_date : last?.round_date
+  const winners = results.filter(r=>r.won)
+  const names = winners.map(r=>leaderboard.find(p=>p.id===r.player_id)?.name).filter(Boolean)
+  const scores = Array.from(new Set(winners.map(r=>Number(r.points))))
+  const draw = !winners.length && last?.winner_caption?.includes('תיקו')
+  const milestones = leaderboard.filter(p=>results.some(r=>r.player_id===p.id) && p.rounds_played>0 && p.rounds_played%10===0)
+  const recap = ['ותיקי רמת אפעל · מחזור '+last?.round_number+' · '+formatDate(last?.round_date),
+    draw ? 'תיקו' : 'המנצחים · '+names.join(', '), scores.length===1 ? scores[0]+' נק׳ לכל מנצח' : '',
+    milestones.map(p=>p.name+' · '+p.rounds_played+' מחזורים עם תוצאה').join('\n')].filter(Boolean).join('\n')
+  function remember(){
+    try {sessionStorage.setItem('vra-table', JSON.stringify({key:location.key, q:query, y:window.scrollY}))} catch {}
+  }
+  const goTable = ()=>document.getElementById('league-standings')?.scrollIntoView({block:'start'})
+  return <Shell><main className="vra-home">
+    {error && <div className="notice error-box" role="alert">{error} <button onClick={reload}>נסה שוב</button></div>}
+    {loading ? <div className="empty">טוען את המחזור…</div> : <>
+    <div className="vra-side">
+      <section className="vra-hero">
+        <Kit num={number || 'V'}/>
+        <div className="vra-kicker"><i/>{live ? 'החלוקה אושרה במגרש' : last ? 'סיכום המחזור' : 'עונת 2026/27'}</div>
+        <h1>{number ? <>מחזור <b>{number}</b></> : 'הליגה שלנו'}</h1>
+        <div className="vra-date">{date ? new Intl.DateTimeFormat('he-IL',{weekday:'long',day:'numeric',month:'long'}).format(new Date(date+'T12:00:00')) : 'ותיקי רמת אפעל'}</div>
+        <div className="vra-meta">{live ? current.selected_count+' שחקנים · '+new Set(lineup.map(r=>r.team_color)).size+' קבוצות' :
+          draw ? 'תיקו בין הקבוצות' : winners.length ? winners.length+' מנצחים'+(scores.length===1 ? '　·　'+scores[0]+' נק׳ לכל מנצח' : '') : leaderboard.length+' שחקנים בטבלה'}</div>
+        <div className="vra-actions">
+          {live && <Link className="vra-cta" to="/archive?view=teams">לקבוצות במגרש <Icon name="arrow"/></Link>}
+          <button className={live?'':'vra-cta'} onClick={goTable}>לטבלת הליגה <Icon name="table" size={18}/></button>
+          {!live && <Link to="/archive?view=teams">לקבוצות</Link>}
         </div>
-
-        {error && <div className="notice error-box">{error}</div>}
-
-        {loading ? (
-          <section className="card leaderboard"><div className="empty">טוען טבלה…</div></section>
-        ) : leaderboard.length === 0 ? (
-          <section className="card leaderboard"><div className="empty">עדיין אין שחקנים בטבלה.</div></section>
-        ) : (
-          <>
-            <section id="league-standings" className="top-three-section">
-              <div className="top-three-heading">
-                <div>
-                  <span className="eyebrow">VRA • עונת 2026/27</span>
-                  <h2>הפודיום <span className="home-head-accent">של הליגה</span></h2>
-                </div>
-                <span className="top-three-note">מתעדכן אוטומטית לפי הניקוד</span>
-              </div>
-              <div className="top-three">
-                {leaderboard.slice(0, 3).map((p, i) => (
-                  <Link to={`/player/${p.id}`} className={`top-player-card top-${i + 1}`} key={p.id}>
-                    <span className="top-rank">{i + 1}</span>
-                    <span className="medal">{i === 0 ? '🥇' : i === 1 ? '🥈' : '🥉'}</span>
-                    <img src={p.photo_url || avatarFallback(p.name)} alt={p.name} />
-                    <div className="top-player-name"><span className="name-with-trend"><b>{p.name}</b><TrendArrow trend={trendMap[p.id]} /></span></div>
-                    <div className="top-player-stats">
-                      <span><b>{p.total_points}</b> נק׳</span>
-                      <span><b>{p.total_wins}</b> ניצ׳</span>
-                    </div>
-                  </Link>
-                ))}
-              </div>
-            </section>
-
-            {leaderboard.length > 3 && (
-              <section className="card leaderboard rest-table home-v2-standings">
-                <div className="table-head">
-                  <span>מקום</span>
-                  <span>שחקן</span>
-                  <span className="trend-head">מגמה</span>
-                  <span className="wins-head">ניצחונות</span>
-                  <span className="points-head">נקודות</span>
-                </div>
-                {leaderboard.slice(3).map((p, i) => {
-                  const rank = i + 4
-                  return (
-                  <Link to={`/player/${p.id}`} className={`player-row ${rank === 4 ? 'rank-four' : rank === 5 ? 'rank-five' : ''}`} key={p.id}>
-                    <span className="rank">{rank}</span>
-                    <span className="player">
-                      <img src={p.photo_url || avatarFallback(p.name)} alt={p.name} />
-                      <span className="player-text">
-                        <b>{p.name}</b>
-                          </span>
-                    </span>
-                    <span className="trend-col"><TrendArrow trend={trendMap[p.id]} /></span>
-                    <span className="wins-col">{p.total_wins}</span>
-                    <strong className="points-col">{p.total_points}</strong>
-                  </Link>
-                  )
-                })}
-              </section>
-            )}
-          </>
-        )}
-
-        <section className="home-statistics-section home-v2-stats-link" aria-label="נתונים וסטטיסטיקות">
-          <Link to="/statistics" className="home-statistics-row">
-            <span className="home-statistics-row-icon" aria-hidden="true">📊</span>
-            <span className="home-statistics-row-copy"><b>נתונים וסטטיסטיקות</b><small>השתתפות, צמדי שחקנים, חלוקות ונתונים לאורך העונה</small></span>
-            <span className="home-statistics-row-arrow" aria-hidden="true">←</span>
-          </Link>
-        </section>
-
-        {recentRounds.length > 0 && (
-          <section className="recent-rounds home-v2-rounds">
-            <div className="section-header-public">
-              <div>
-                <div className="eyebrow">ארכיון</div>
-                <h2>מחזורים אחרונים</h2>
-              </div>
-            </div>
-            <div className="round-cards">
-              {recentRounds.map(r => (
-                <button type="button" className="mini-round card mini-round-button" key={r.id} disabled={!r.winner_photo_url} onClick={() => r.winner_photo_url && setLightbox({ url: r.winner_photo_url, alt: `זוכי מחזור ${r.round_number}` })}>
-                  {r.winner_photo_url ? <img src={r.winner_photo_url} style={{objectPosition: `center ${r.winner_photo_position ?? 16}%`}} alt="" /> : <div className="mini-placeholder">🏆</div>}
-                  <div>
-                    <b>{r.winner_caption === 'תיקו בין הקבוצות ללא אלופי מחזור' ? 'תיקו בין הקבוצות' : `מחזור ${r.round_number}`}</b>
-                    <span>מחזור {r.round_number} • {formatDate(r.round_date)}</span>
-                  </div>
-                </button>
-              ))}
-            </div>
-            <div className="archive-cta"><Link to="/archive" className="secondary archive-button">לארכיון המלא ←</Link></div>
-          </section>
-        )}
-      </main>
-      <PhotoLightbox url={lightbox?.url} alt={lightbox?.alt} onClose={() => setLightbox(null)} />
-    </Shell>
-  )
+      </section>
+      {last && <section className="vra-box vra-summary">
+        <div className="vra-title"><h2>{draw?'תיקו במחזור '+last.round_number:'מנצחי מחזור '+last.round_number}</h2>
+          <Link to="/archive">לארכיון <Icon name="arrow" size={16}/></Link></div>
+        {last.winner_photo_url && <button className="vra-photo" onClick={()=>setPhoto(last)}><img src={last.winner_photo_url} style={{objectPosition:'center '+(last.winner_photo_position??16)+'%'}} alt="הגדלת תמונת המחזור"/></button>}
+        {names.length>0 && <div className="vra-winners">{names.map((name,i)=><span key={i}>{name}</span>)}</div>}
+        {!names.length && !draw && <p>אין שמות להצגה במחזור הזה.</p>}
+        {milestones.length>0 && <div className="vra-achieve"><Icon name="award"/><div>{milestones.map(p=><div key={p.id}>{p.name} · {p.rounds_played} מחזורים עם תוצאה</div>)}</div></div>}
+        {(names.length>0 || draw) && <button className="vra-copy" onClick={async()=>{try{await navigator.clipboard.writeText(recap);setCopy('done')}catch{setCopy('manual')}}}>{copy==='done'?'הסיכום הועתק ✓':'העתקת סיכום לקבוצה'}</button>}
+        {copy==='manual' && <textarea readOnly value={recap} aria-label="סיכום להעתקה" onFocus={e=>e.target.select()}/>}
+      </section>}
+    </div>
+    <section className="vra-box vra-standings" id="league-standings">
+      <div className="vra-title"><h2>טבלת הליגה</h2><Link to="/statistics">לכל הנתונים <Icon name="arrow" size={16}/></Link></div>
+      <LeagueLeaders players={leaderboard} ranks={ranks} onOpen={remember}/>
+      <label className="vra-search"><Icon name="search"/><input type="search" placeholder="חיפוש שחקן בטבלה" aria-label="חיפוש שחקן בטבלה" value={query} onChange={e=>setQuery(e.target.value)}/></label>
+      <div className="vra-row vra-label"><span>מקום</span><span>שחקן</span><span>מגמה</span><span>ניצ׳</span><span>נק׳</span></div>
+      {shown.map(p=><Link key={p.id} className={"vra-row"+(featuredIds.has(p.id)?" vra-feature-row":"")} aria-label={p.name+', מקום '+ranks[p.id]+', '+p.total_points+' נקודות, '+p.total_wins+' ניצחונות'+(trendMap[p.id]==='up'?', עלייה בדירוג':trendMap[p.id]==='down'?', ירידה בדירוג':'')} to={'/player/'+p.id} state={{from:'/',restore:true}} onClick={remember}>
+        <b className={ranks[p.id]<=3?'vra-top':''}>{ranks[p.id]}</b>
+        <span><Portrait player={p}/>{p.name}</span>
+        <span><TrendArrow trend={trendMap[p.id]}/></span><span>{p.total_wins}</span><strong>{p.total_points}</strong>
+      </Link>)}
+      {!shown.length && <div className="empty">{query?'אין שחקן מתאים לחיפוש':'אין עדיין שחקנים בטבלה'}</div>}
+      <small>הדירוג נקבע לפי נקודות ואז ניצחונות. בשוויון מלא חולקים מקום.</small>
+    </section>
+    {recentRounds.some(r=>r.winner_photo_url) && <section className="vra-box vra-gallery"><div className="vra-title"><h2>רגעים מהעונה</h2><Link to="/archive">לכל התמונות ←</Link></div>
+      <div>{recentRounds.filter(r=>r.winner_photo_url).map(r=><button key={r.id} onClick={()=>setPhoto(r)}><img loading="lazy" src={r.winner_photo_url} alt=""/>מחזור {r.round_number}</button>)}</div></section>}
+    </>}
+  </main><PhotoLightbox url={photo?.winner_photo_url} alt="תמונת המחזור" onClose={()=>setPhoto(null)}/></Shell>
 }
 
 function Player() {
   const { id } = useParams()
+  const location = useLocation()
   const [player, setPlayer] = useState(null)
   const [history, setHistory] = useState([])
   const [place, setPlace] = useState(null)
+  const [sharedPlace, setSharedPlace] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+
+  React.useLayoutEffect(() => {
+    if (loading) return
+    const frame = requestAnimationFrame(()=>window.scrollTo({top:0,behavior:'instant'}))
+    return ()=>cancelAnimationFrame(frame)
+  },[id,loading])
 
   useEffect(() => {
     async function load() {
@@ -579,7 +493,9 @@ function Player() {
       const leaders = (leadersRes.data || []).filter(p => !isCoach(p) && !isGuestPlayer(p))
       const found = leaders.find(x => x.id === id)
       setPlayer(found || null)
-      setPlace(found ? leaders.findIndex(x => x.id === id) + 1 : null)
+      const ranks = buildRankMap(leaders)
+      setPlace(found ? ranks[id] : null)
+      setSharedPlace(Boolean(found && leaders.some(p=>p.id!==id && ranks[p.id]===ranks[id])))
       setHistory((resultsRes.data || []).sort((a, b) => (b.round?.round_number || 0) - (a.round?.round_number || 0)))
       setLoading(false)
     }
@@ -591,16 +507,17 @@ function Player() {
   return (
     <Shell>
       <main className="page narrow">
-        <Link className="back" to="/">← חזרה לטבלה</Link>
+        <Link className="back" to={location.state?.from || "/"} state={{restore:location.state?.restore}}>→ חזרה לטבלה</Link>
         {error && <div className="notice error-box">{error}</div>}
         {!player ? (
           <div className="empty card">השחקן לא נמצא.</div>
         ) : (
           <>
             <section className="profile card">
-              <img className="profile-img" src={player.photo_url || avatarFallback(player.name)} alt={player.name} />
+              <img className="profile-img" src={player.photo_url || avatarFallback(player.name)} alt={player.name} onError={e=>{const fallback=avatarFallback(player.name); if(e.currentTarget.getAttribute("src")!==fallback) e.currentTarget.src=fallback}} />
               <h1>{player.name}</h1>
-              <div className="place">מקום {place} {place === 1 ? '👑' : ''}</div>
+              <Link className="vra-link" to={'/personal-analysis?playerId='+encodeURIComponent(id)}>לניתוח האישי ולחברים לקבוצה ←</Link>
+              <div className="place">מקום {place} {sharedPlace ? 'משותף' : place === 1 ? '👑' : ''}</div>
               <div className="stats">
                 <div><b>{player.total_points}</b><span>נקודות</span></div>
                 <div><b>{player.total_wins}</b><span>ניצחונות</span></div>
@@ -720,11 +637,20 @@ function AdminPanel() {
     // Previously edited historical rounds may only be reopened through the archive.
     return draft?.editingRoundId ? null : draft
   })
+  const [teamAtRisk, setTeamAtRisk] = useState(false)
+  const [draftFailed, setDraftFailed] = useState(false)
+  const [needsPhoto, setNeedsPhoto] = useState(!!initialRoundDraft?.hasPhoto)
+  const [allocation, setAllocation] = useState(null)
+  const [manualWinners, setManualWinners] = useState(false)
+  const [roster, setRoster] = useState([])
   const [roundDraftActive, setRoundDraftActive] = useState(Boolean(initialRoundDraft))
   const [roundDraftSavedAt, setRoundDraftSavedAt] = useState(initialRoundDraft?.updatedAt || null)
+  const [editVersion, setEditVersion] = useState(null)
+  const [historyReady, setHistoryReady] = useState(false)
   const [editingRoundId, setEditingRoundId] = useState(initialRoundDraft?.editingRoundId || null)
-  const [teamEditSessionId, setTeamEditSessionId] = useState(() => new URLSearchParams(window.location.search).get('editTeamSession'))
-  const [tab, setTab] = useState(() => { if (teamEditSessionId) return 'teams'; try { return sessionStorage.getItem('football-admin-tab') || 'round' } catch { return 'round' } })
+  const [adminParams,setAdminParams] = useSearchParams()
+  const [teamEditSessionId, setTeamEditSessionId] = useState(() => adminParams.get('editTeamSession'))
+  const [tab, setTab] = useState(() => { if (teamEditSessionId) return 'teams'; try { return sessionStorage.getItem('football-admin-tab') || 'teams' } catch { return 'teams' } })
   useEffect(() => { try { sessionStorage.setItem('football-admin-tab', tab) } catch {} }, [tab])
   const [players, setPlayers] = useState([])
   const [rounds, setRounds] = useState([])
@@ -735,7 +661,7 @@ function AdminPanel() {
 
   const nextRound = useMemo(() => (rounds.length ? Math.max(...rounds.map(r => r.round_number)) + 1 : 1), [rounds])
   const [roundNumber, setRoundNumber] = useState(initialRoundDraft?.roundNumber ?? 1)
-  const [roundDate, setRoundDate] = useState(initialRoundDraft?.roundDate || new Date().toISOString().slice(0, 10))
+  const [roundDate, setRoundDate] = useState(initialRoundDraft?.roundDate || today())
   const [wins, setWins] = useState(initialRoundDraft?.wins || {})
   const [attended, setAttended] = useState(initialRoundDraft?.attended || {})
   const [roundPoints, setRoundPoints] = useState(initialRoundDraft?.roundPoints ?? null)
@@ -764,6 +690,16 @@ function AdminPanel() {
   const guestSchemaReady = players.some(player => Object.prototype.hasOwnProperty.call(player, 'is_guest'))
   const [ratingPlayer, setRatingPlayer] = useState(null)
   const [historyMode, setHistoryMode] = useState('photos')
+  function finishLineup(number) {
+    if (roundDraftActive && Number(roundNumber)!==Number(number)) {
+      setStatus('יש טיוטה למחזור אחר. בדוק אותה לפני מעבר לתוצאה החדשה.')
+    } else if (number >= nextRound && !editingRoundId) {
+      setRoundNumber(number)
+      setStatus('')
+    }
+    changeTab('round')
+  }
+  const [analysisRange, setAnalysisRange] = useState('all')
   const [personalPlayerId, setPersonalPlayerId] = useState(null)
 
   useEffect(() => {
@@ -789,12 +725,18 @@ function AdminPanel() {
   async function savePhotoFocus() {
     const existing = rounds.find(r => Number(r.round_number) === Number(roundNumber))
     if (!existing?.winner_photo_url || !photoFocusReady) return
+    if (existing.id !== editingRoundId || editVersion !== existing.revision) {
+      setStatus('יש לפתוח מחדש את המחזור מההיסטוריה לפני עדכון התמונה.')
+      return
+    }
     setBusy(true)
-    const { error } = await supabase.from('rounds')
-      .update({winner_photo_position: Number(winnerPhotoPosition)}).eq('id', existing.id)
-    if (error) setStatus('שגיאה בשמירת מיקום התמונה: ' + error.message)
+    const { data, error } = await supabase.from('rounds')
+      .update({winner_photo_position: Number(winnerPhotoPosition), revision:existing.revision+1})
+      .eq('id', existing.id).eq('revision',existing.revision).select('id,revision').maybeSingle()
+    if (error || !data) setStatus('שגיאה בשמירת מיקום התמונה. רענן ופתח את המחזור מחדש.')
     else {
-      setRounds(prev => prev.map(r => r.id === existing.id ? {...r, winner_photo_position: Number(winnerPhotoPosition)} : r))
+      setEditVersion(data.revision)
+      setRounds(prev => prev.map(r => r.id === existing.id ? {...r, winner_photo_position: Number(winnerPhotoPosition),revision:data.revision} : r))
       setStatus('מיקום התמונה נשמר במחזור ' + roundNumber + ' ✓')
     }
     setBusy(false)
@@ -805,10 +747,11 @@ function AdminPanel() {
     const [pRes, rRes, resRes, ratingsRes] = await Promise.all([
       supabase.from('players').select('*').order('name'),
       supabase.from('rounds').select('*').order('round_number', { ascending: false }),
-      supabase.from('results').select('*, player:players(id,name,photo_url), round:rounds(id,round_number,round_date)').order('created_at', { ascending: false }),
+      loadPages(()=>supabase.from('results').select('*, player:players(id,name,photo_url), round:rounds(id,round_number,round_date)').order('created_at', { ascending: false }).order('id')),
       supabase.from('player_ratings').select('*'),
     ])
 
+    setHistoryReady(!pRes.error && !rRes.error && !resRes.error)
     const err = pRes.error || rRes.error || resRes.error || ratingsRes.error
     if (err) setStatus(`שגיאה: ${err.message}`)
     setPlayers([...(pRes.data || [])].sort((a,b) => coachLast(a,b) || String(a.name).localeCompare(String(b.name),'he')))
@@ -822,16 +765,19 @@ function AdminPanel() {
   useEffect(() => {
     if (loading || editingRoundId) return
     if (Number(roundNumber) < nextRound) {
+      if (roundDraftActive && initialRoundDraft) {
+        setStatus('המחזור שבטיוטה כבר נשמר. לבטיחות, התוצאה השמורה נעולה עד לפתיחה דרך ההיסטוריה.')
+        return
+      }
       // A locally restored draft must not unlock a round already saved.
       clearDraft(ROUND_DRAFT_KEY)
-      setRoundDraftActive(false)
+      setRoundDraftActive(false); setNeedsPhoto(false); setDraftFailed(false)
       setRoundDraftSavedAt(null)
       setRoundNumber(nextRound)
-      setRoundDate(new Date().toISOString().slice(0, 10))
+      setRoundDate(today())
       setWins({}); setAttended({}); setRedCards({})
       setRoundPoints(null); setIsDraw(false); setWinnerFile(null)
       setWinnerPhotoPosition(16)
-      setStatus(`מחזורים שמורים נעולים במסך העדכון. מחזור חדש מתחיל ב־${nextRound}; עריכת מחזור קודם מתבצעת בארכיון בלבד.`)
     }
   }, [loading, nextRound, roundNumber, editingRoundId])
 
@@ -844,14 +790,15 @@ function AdminPanel() {
   useEffect(() => {
     if (!roundDraftActive) return
     const updatedAt = Date.now()
-    saveDraft(ROUND_DRAFT_KEY, { roundNumber, roundDate, wins, attended, roundPoints, isDraw, redCards, winnerPhotoPosition, editingRoundId })
-    setRoundDraftSavedAt(updatedAt)
-  }, [roundDraftActive, roundNumber, roundDate, wins, attended, roundPoints, isDraw, redCards, winnerPhotoPosition, editingRoundId])
+    const ok = saveDraft(ROUND_DRAFT_KEY, { hasPhoto: Boolean(winnerFile || needsPhoto), roundNumber, roundDate, wins, attended, roundPoints, isDraw, redCards, winnerPhotoPosition, editingRoundId })
+    setDraftFailed(!ok)
+    setRoundDraftSavedAt(ok ? updatedAt : null)
+  }, [winnerFile, needsPhoto, roundDraftActive, roundNumber, roundDate, wins, attended, roundPoints, isDraw, redCards, winnerPhotoPosition, editingRoundId])
 
   function startRoundDraft() { if (!roundDraftActive) setRoundDraftActive(true) }
   function clearRoundDraft() {
     clearDraft(ROUND_DRAFT_KEY)
-    setRoundDraftActive(false)
+    setRoundDraftActive(false); setNeedsPhoto(false); setDraftFailed(false)
     setRoundDraftSavedAt(null)
   }
   function switchRoundNumber(next) {
@@ -866,14 +813,14 @@ function AdminPanel() {
     setEditingRoundId(null)
     setWins({}); setAttended({}); setRedCards({}); setRoundPoints(null); setIsDraw(false); setWinnerFile(null)
     setWinnerPhotoPosition(rounds.find(r => Number(r.round_number) === number)?.winner_photo_position ?? 16)
-    setRoundDraftActive(false)
+    setRoundDraftActive(false); setNeedsPhoto(false); setDraftFailed(false)
     clearDraft(ROUND_DRAFT_KEY)
   }
   function discardRoundDraft() {
     clearRoundDraft()
     setEditingRoundId(null)
     setRoundNumber(nextRound)
-    setRoundDate(new Date().toISOString().slice(0,10))
+    setRoundDate(today())
     setWins({}); setAttended({}); setRedCards({}); setRoundPoints(null); setIsDraw(false); setWinnerFile(null)
     setWinnerPhotoPosition(16)
     setStatus('טיוטת המחזור נמחקה. אפשר להתחיל מחזור חדש.')
@@ -889,23 +836,23 @@ function AdminPanel() {
   useEffect(() => {
     let cancelled = false
     async function getAttendance() {
-      setAllocationLoading(true); setAllocationIds(null); setAllocationError('')
-      const { data: session, error } = await supabase.from('training_sessions').select('id, session_date').eq('round_number', Number(roundNumber)).eq('status', 'confirmed').maybeSingle()
+      setAllocationLoading(true); setRoster([]); setManualWinners(false); setAllocation(null); setAllocationIds(null); setAllocationError('')
+      const { data: session, error } = await supabase.from('training_sessions').select('id, session_date,revision').eq('round_number', Number(roundNumber)).eq('status', 'confirmed').maybeSingle()
       if (cancelled) return
       if (error) { setAllocationError('לא ניתן לבדוק את חלוקת הכוחות: ' + error.message); setAllocationLoading(false); return }
       if (!session) { setAllocationLoading(false); return }
       // In a new, unsaved round, use the date of the approved team allocation.
       // Never overwrite a manually edited date or an existing round draft.
       if (!roundDraftActive && !editingRoundId && session.session_date) setRoundDate(session.session_date)
-      const response = await supabase.from('training_assignments').select('player_id').eq('session_id', session.id)
+      const response = await supabase.from('training_assignments').select('player_id,team_color').eq('session_id', session.id)
       if (cancelled) return
       if (response.error) setAllocationError('לא ניתן לטעון משתתפים: ' + response.error.message)
-      else setAllocationIds([...new Set((response.data || []).map(row => row.player_id))])
+      else { setAllocation(session); setRoster(response.data || []); setAllocationIds([...new Set((response.data || []).map(row => row.player_id))]) }
       setAllocationLoading(false)
     }
-    if (Number(roundNumber) > 0) getAttendance()
+    if (tab === 'round' && Number(roundNumber) > 0) getAttendance()
     return () => { cancelled = true }
-  }, [roundNumber, tab])
+  }, [roundNumber, tab, editingRoundId])
   const roundParticipants = allocationIds === null ? activePlayers.filter(p => attended[p.id] || wins[p.id]) : activePlayers.filter(p => allocationIds.includes(p.id))
 
   async function uploadImage(bucket, file, prefix) {
@@ -939,6 +886,7 @@ function AdminPanel() {
   }
 
   async function saveRound() {
+    if (busy) return
     setBusy(true)
     setStatus('')
     try {
@@ -948,17 +896,13 @@ function AdminPanel() {
         throw new Error(`מחזור ${number} כבר נשמר. לעריכת מחזורים קודמים יש להיכנס לארכיון בלבד.`)
       }
 
-      const { data: allocationSession, error: allocationLookupError } = await supabase.from('training_sessions').select('id').eq('round_number', number).eq('status', 'confirmed').maybeSingle()
-      if (allocationLookupError) throw allocationLookupError
-      let participantIds = null
-      if (allocationSession) {
-        const { data: roster, error: rosterError } = await supabase.from('training_assignments').select('player_id').eq('session_id', allocationSession.id)
-        if (rosterError) throw rosterError
-        participantIds = new Set((roster || []).map(row => row.player_id))
-      }
+      if (!historyReady || loading) throw new Error('טעינת נתוני הליגה לא הושלמה. רענן את המסך לפני שמירה.')
+      if (allocationError || allocationLoading) throw new Error('נדרש רענון של החלוקה.')
+      if (needsPhoto && !winnerFile) throw new Error('יש לבחור את תמונת המחזור מחדש או להסיר אותה מהטיוטה.')
+      const participantIds = allocationIds && new Set(allocationIds)
       const attendancePlayers = activePlayers.filter(p => participantIds ? participantIds.has(p.id) : Boolean(attended[p.id] || wins[p.id]))
       const winnerPlayers = isDraw ? [] : attendancePlayers.filter(p => Boolean(wins[p.id]))
-      if (!redCardFeatureReady && Object.values(redCards).some(Boolean)) throw new Error('יש לעדכן את בסיס הנתונים לפני שמירת כרטיסים אדומים.')
+      if (!redCardFeatureReady || !photoFocusReady) throw new Error('יש לעדכן את בסיס הנתונים לפני שמירת כרטיסים אדומים.')
       if (!attendancePlayers.length) throw new Error(participantIds ? 'לא נמצאו שחקנים בחלוקת הכוחות המאושרת של המחזור.' : 'בחר לפחות שחקן אחד שהשתתף במחזור.')
       if (!isDraw && activePlayers.some(p => wins[p.id] && !attendancePlayers.some(a => a.id === p.id))) throw new Error('סומנו מנצחים שאינם רשומים כמשתתפים בחלוקת הכוחות. בטל את הסימון שלהם.')
       if (!isDraw && !winnerPlayers.length) throw new Error('בחר מנצחים או סמן תיקו ללא אלופי מחזור.')
@@ -980,6 +924,19 @@ function AdminPanel() {
         throw new Error(`מחזור ${number} כבר שמור. פתח אותו מהארכיון כדי לערוך את התוצאות.`)
       }
 
+      if (editingRoundId && existingRound.revision !== editVersion) {
+        throw new Error('התוצאה השתנתה. פתח אותה מחדש מההיסטוריה.')
+      }
+      const omitted = editingRoundId ? activePlayers.filter(p=>
+        results.some(r=>r.round_id===editingRoundId && r.player_id===p.id) &&
+        !attendancePlayers.some(a=>a.id===p.id)
+      ) : []
+      const summary = [`מחזור ${number} · ${formatDate(roundDate)} · ${attendancePlayers.length} שחקני ליגה`,
+        isDraw ? 'תיקו ללא ניקוד' : `${roundPoints} נק׳ לכל מנצח · ${winnerPlayers.map(p=>p.name).join(', ')}`,
+        'כרטיסים אדומים · ' + attendancePlayers.filter(p=>redCards[p.id]).length,
+        ...(omitted.length ? ['שימו לב, התוצאה הקודמת תוסר עבור '+omitted.map(p=>p.name).join(', ')] : []),
+        editingRoundId ? 'לשמור את תיקון התוצאות?' : 'לפרסם את התוצאה?'].join('\n')
+      if (!window.confirm(summary)) return
       let winnerPhotoUrl = existingRound?.winner_photo_url || null
       if (winnerFile) winnerPhotoUrl = await uploadImage('weekly-winners', winnerFile, `round-${number}`)
 
@@ -991,20 +948,8 @@ function AdminPanel() {
         ...(photoFocusReady ? {winner_photo_position: Number(winnerPhotoPosition)} : {}),
       }
 
-      let roundRow = existingRound
-      if (existingRound) {
-        const { data, error } = await supabase.from('rounds').update(roundPayload).eq('id', existingRound.id).select().single()
-        if (error) throw error
-        roundRow = data
-      } else {
-        const { data, error } = await supabase.from('rounds').insert(roundPayload).select().single()
-        if (error) throw error
-        roundRow = data
-      }
-
       const winnerIds = new Set(winnerPlayers.map(p => p.id))
       const rows = attendancePlayers.map(p => ({
-        round_id: roundRow.id,
         player_id: p.id,
         points: winnerIds.has(p.id) ? Number(roundPoints) : 0,
         won: winnerIds.has(p.id),
@@ -1012,28 +957,15 @@ function AdminPanel() {
         ...(redCardFeatureReady ? {red_card: Boolean(redCards[p.id])} : {}),
       }))
 
-      const selectedIds = new Set(rows.map(r => r.player_id))
-      const activeIds = new Set(activePlayers.map(p => p.id))
-      const guestIds = new Set(players.filter(isGuestPlayer).map(p => p.id))
-      const { data: existingResults, error: existingResultsError } = await supabase.from('results').select('id, player_id').eq('round_id', roundRow.id)
-      if (existingResultsError) throw existingResultsError
-      const idsToDelete = (existingResults || [])
-        .filter(r => (activeIds.has(r.player_id) || guestIds.has(r.player_id)) && !selectedIds.has(r.player_id))
-        .map(r => r.id)
-
-      if (idsToDelete.length) {
-        const { error } = await supabase.from('results').delete().in('id', idsToDelete)
-        if (error) throw error
-      }
-
-      if (rows.length) {
-        const { error } = await supabase.from('results').upsert(rows, { onConflict: 'round_id,player_id' })
-        if (error) throw error
-      }
-
+      const {data, error} = await supabase.rpc('vra_save_round', {
+        fixture: roundPayload, entries: rows, editing: editingRoundId,
+        expected: editingRoundId ? editVersion : 0, allocation_id: allocation?.id || null,
+        allocation_revision: allocation?.revision ?? 0
+      })
+      if (error || !data?.id) throw new Error(error?.message || 'לא התקבל אישור לשמירת התוצאה.')
       clearRoundDraft()
       setEditingRoundId(null)
-      setStatus(`מחזור ${number} נשמר בהצלחה ✅`)
+      setStatus(`מחזור ${number} נשמר בהצלחה ✓`)
       setWins({})
       setAttended({})
       setRedCards({})
@@ -1041,8 +973,10 @@ function AdminPanel() {
       setIsDraw(false)
       setWinnerFile(null)
       await loadData()
+      window.scrollTo({top:0,behavior:'instant'})
     } catch (err) {
       setStatus(`שגיאה: ${err.message}`)
+      window.scrollTo({top:0,behavior:'instant'})
     } finally {
       setBusy(false)
     }
@@ -1051,11 +985,12 @@ function AdminPanel() {
   async function loadRoundForEditing(round) {
     if (roundDraftActive && !window.confirm('יש טיוטת מחזור שלא נשמרה. לטעון מחזור אחר ולדרוס את הטיוטה?')) return
     startRoundDraft()
+    setEditVersion(round.revision)
     setEditingRoundId(round.id)
     setTab('round')
     setRoundNumber(round.round_number)
     setRoundDate(round.round_date)
-    setWinnerFile(null)
+    setWinnerFile(null); setNeedsPhoto(false)
     setWinnerPhotoPosition(round.winner_photo_position ?? 16)
     setIsDraw(round.winner_caption === 'תיקו בין הקבוצות ללא אלופי מחזור')
 
@@ -1177,12 +1112,15 @@ function AdminPanel() {
   }
 
   function changeTab(nextTab) {
+    if (tab==='teams' && nextTab!=='teams' && teamAtRisk && !window.confirm('הטיוטה לא נשמרה. מעבר מסך יאבד את השינויים. להמשיך?')) return
     if (nextTab === 'teams' && tab !== 'teams') setTeamEditSessionId(null)
-    if (tab === 'teams' && nextTab !== 'teams' && hasTeamDraft() && !window.confirm('יש חלוקת כוחות באמצע עריכה. האם אתה בטוח שברצונך לעזוב את המסך? הטיוטה נשמרת ותוכל לחזור אליה.')) return
-    if (tab === 'teams' && nextTab !== 'teams' && hasTeamDraft()) {
+    if (tab === 'teams' && nextTab !== 'teams' && !teamAtRisk && hasTeamDraft() && !window.confirm('יש חלוקת כוחות באמצע עריכה. האם אתה בטוח שברצונך לעזוב את המסך? הטיוטה נשמרת ותוכל לחזור אליה.')) return
+    if (tab === 'teams' && nextTab !== 'teams' && !teamAtRisk && hasTeamDraft()) {
       try { sessionStorage.setItem('football-resume-team-draft', 'yes') } catch {}
     }
+    if (adminParams.has('editTeamSession')) setAdminParams({}, {replace:true})
     setTab(nextTab)
+    window.scrollTo({top:0,behavior:'instant'})
   }
 
   function editSavedTeamAllocation(sessionId) {
@@ -1192,6 +1130,7 @@ function AdminPanel() {
   }
 
   async function logout() {
+    if (tab === 'teams' && teamAtRisk && !window.confirm('הטיוטה לא נשמרה. לצאת בכל זאת?')) return
     if (tab === 'teams' && hasTeamDraft() && !window.confirm('יש חלוקת כוחות באמצע עריכה. האם אתה בטוח שברצונך לצאת?')) return
     await supabase.auth.signOut()
     navigate('/')
@@ -1213,7 +1152,7 @@ function AdminPanel() {
           <button type="button" className={tab === 'history' ? 'active' : ''} aria-current={tab === 'history' ? 'page' : undefined} onClick={() => changeTab('history')}>🕘 היסטוריה</button>
         </nav>
         <div className="admin-nav-utilities">
-          <button type="button" className="admin-home-button" onClick={() => { if (tab !== 'teams' || !hasTeamDraft() || window.confirm('יש חלוקת כוחות באמצע עריכה. האם לעזוב את המסך?')) navigate('/') }}>⌂ חזרה לאתר</button>
+          <button type="button" className="admin-home-button" onClick={() => { if (tab === 'teams' && teamAtRisk && !window.confirm('הטיוטה לא נשמרה. לצאת בכל זאת?')) return; if (tab !== 'teams' || !hasTeamDraft() || window.confirm('יש חלוקת כוחות באמצע עריכה. האם לעזוב את המסך?')) navigate('/') }}>⌂ חזרה לאתר</button>
           <button type="button" className="admin-logout-button" onClick={logout}>↪ יציאה</button>
         </div>
       </aside>
@@ -1232,7 +1171,8 @@ function AdminPanel() {
             </div>
 
             <div className="round-new-actions"><button type="button" className="secondary" onClick={() => { if (roundDraftActive && !window.confirm('להתחיל מחזור חדש? הטיוטה הנוכחית שלא נשמרה תימחק.')) return; discardRoundDraft(); setStatus('מחזור חדש מוכן לעדכון.') }}>＋ מחזור חדש ({nextRound})</button>{editingRoundId && <span>עורך מחזור קודם – ניתן לחזור למחזור הבא בלחיצה על ״מחזור חדש״</span>}</div>
-            {roundDraftActive && <div className="round-draft-banner" role="status"><span>💾 טיוטת מחזור {roundNumber} נשמרת אוטומטית במכשיר הזה{roundDraftSavedAt ? ` • שמירה אחרונה ${formatDraftTime(roundDraftSavedAt)}` : ''}. אפשר לעבור לוואטסאפ ולחזור בלי לאבד את הסימונים.</span><button type="button" onClick={() => { if (window.confirm("למחוק את הטיוטה ולהתחיל מחדש?")) discardRoundDraft() }}>מחק טיוטה</button></div>}
+            {roundDraftActive && <div className="round-draft-banner" role="status"><span>{draftFailed ? 'הטיוטה לא נשמרה במכשיר. השאר את המסך פתוח.' : editingRoundId ? 'עריכת מחזור מהארכיון · אין לשחזר עריכה לאחר רענון' : 'טיוטת מחזור '+roundNumber+' במכשיר · '+formatDraftTime(roundDraftSavedAt)}{winnerFile && ' · לאחר רענון יש לבחור תמונה מחדש.'}</span><button type="button" onClick={() => { if (window.confirm("למחוק את הטיוטה ולהתחיל מחדש?")) discardRoundDraft() }}>מחק טיוטה</button></div>}
+            {needsPhoto && !winnerFile && <div role="alert" className="notice">יש לבחור את התמונה מחדש. <button type="button" onClick={()=>setNeedsPhoto(false)}>המשך ללא תמונה חדשה</button></div>}
             {allocationLoading ? <div className="card empty">טוען משתתפים מחלוקת הכוחות…</div> : allocationError ? <div className="notice error-box">{allocationError}</div> : allocationIds !== null ? <div className="card round-roster-notice">✓ רשימת המשתתפים נלקחת אוטומטית מחלוקת הכוחות המאושרת של מחזור {roundNumber}: <b>{roundParticipants.length} שחקנים</b>. אין צורך לסמן נוכחות שוב.</div> : <div className="card score-list winner-select-list">
               <div className="winner-list-intro">
                 <div><span className="eyebrow">נוכחות (ללא חלוקה שמורה)</span><h2>מי השתתף במחזור?</h2><p>מסמנים את כל המשתתפים, גם אם המחזור הסתיים בתיקו. שחקן שהשתתף ללא ניצחון מקבל 0 נקודות.</p></div>
@@ -1255,12 +1195,23 @@ function AdminPanel() {
                 </div>
                 <span className="winner-count">נבחרו {Object.values(wins).filter(Boolean).length} מנצחים</span>
               </div>
-              {isDraw ? <div className="empty">הוגדר תיקו — אין צורך לבחור מנצחים.</div> : loading ? <div className="empty">טוען שחקנים…</div> : roundParticipants.length === 0 ? <div className="empty">אין משתתפים רשומים למחזור הזה. ודא שיש חלוקת כוחות מאושרת או סמן נוכחות ידנית.</div> : roundParticipants.map(p => (
+              {allocation && !isDraw && <div className="vra-pick"><strong>בחירה לפי צבע חולצה</strong>
+                <div>{TEAM_COLORS.map(team=>{
+                  const group = roundParticipants.filter(p=>roster.some(r=>r.player_id===p.id && r.team_color===team.key))
+                  if (!group.length) return null
+                  const picked = group.every(p=>wins[p.id]) && roundParticipants.filter(p=>wins[p.id]).length === group.length
+                  return <button type="button" key={team.key} aria-pressed={picked} onClick={()=>{
+                    startRoundDraft(); setManualWinners(false); setWins(picked ? {} : Object.fromEntries(group.map(p=>[p.id,true])))
+                  }}><i className={'vra-'+team.key}/>{team.name} · {group.length}{picked && ' ✓'}</button>
+                })}</div><small>הצבע מחליף את הבחירה. אפשר לתקן את הרשימה ידנית.</small>
+                <p className="vra-selected">{roundParticipants.filter(p=>wins[p.id]).map(p=>p.name).join(' · ')}</p>
+                <button className="vra-adjust" aria-expanded={manualWinners} type="button" onClick={()=>setManualWinners(v=>!v)}>{manualWinners ? 'סגירת הרשימה' : 'בחירה ותיקון לפי שחקן'}</button></div>}
+              {isDraw ? <div className="empty">הוגדר תיקו — אין צורך לבחור מנצחים.</div> : loading ? <div className="empty">טוען שחקנים…</div> : roundParticipants.length === 0 ? <div className="empty">אין משתתפים רשומים למחזור הזה. ודא שיש חלוקת כוחות מאושרת או סמן נוכחות ידנית.</div> : allocation && !manualWinners ? null : roundParticipants.map(p => (
                 <button
                   type="button"
                   className={`winner-row ${wins[p.id] ? 'selected' : ''}`}
                   key={p.id}
-                  onClick={() => toggleWinner(p.id)}
+                  aria-pressed={Boolean(wins[p.id])} onClick={() => toggleWinner(p.id)}
                 >
                   <span className="player admin-player">
                     {isCoach(p) ? <CoachAvatar /> : <img src={p.photo_url || avatarFallback(p.name)} alt="" />}
@@ -1296,7 +1247,8 @@ function AdminPanel() {
             </div>}
             <div className="card round-points-panel"><div><span className="eyebrow">שלב 3</span><h2>תיקו בין הקבוצות ללא אלופי מחזור</h2><p>אפשר לשמור מחזור ללא מנצחים וללא ניקוד.</p></div><button type="button" className={`secondary ${isDraw ? 'selected' : ''}`} aria-pressed={isDraw} onClick={() => { startRoundDraft(); setIsDraw(v => !v); setWins({}); setRoundPoints(null) }}>{isDraw ? '✓ תיקו ללא אלופי מחזור — נבחר' : 'סמן תיקו ללא אלופי מחזור'}</button></div>
 
-            <div className="card red-card-panel">
+            <details className="card red-card-panel" key={'cards-'+roundNumber}>
+              <summary>כרטיסים אדומים · {roundParticipants.filter(p=>redCards[p.id]).length}</summary>
               <div><span className="eyebrow">משמעת</span><h2>🟥 כרטיסים אדומים במחזור</h2><p>סמן שחקנים שקיבלו כרטיס אדום. האפשרות אינה משנה את הניקוד או את רשימת המנצחים.</p></div>
               {!redCardFeatureReady ? (
                 <p className="red-card-unavailable">שמירת כרטיסים אדומים תופעל לאחר עדכון מסד הנתונים של הליגה.</p>
@@ -1307,16 +1259,17 @@ function AdminPanel() {
                   </button>)}
                 </div>
               ) : <p>בחר תחילה משתתפים למחזור.</p>}
-            </div>
+            </details>
 
-            <div className="card weekly-upload">
+            <details className="card weekly-upload" key={'photo-'+roundNumber} open={!!winnerFile || !!editingRoundId || needsPhoto}>
+              <summary>תמונת מחזור · {winnerFile ? 'נבחרה תמונה' : 'אופציונלי'}</summary>
               <div>
                 <span className="eyebrow">{isDraw ? 'תמונת תיקו בין הקבוצות' : 'תמונת ניצחון שבועית'}</span>
                 <h2>{isDraw ? 'תיקו בין הקבוצות' : `זוכי מחזור ${roundNumber || '—'}`}</h2>
                 <p>אפשר להעלות תמונה אחת שתופיע בעמוד הראשי ובארכיון הציבורי.</p>
               </div>
               <div className="upload-fields">
-                <input type="file" accept="image/*" onChange={e => setWinnerFile(e.target.files?.[0] || null)} />
+                <input type="file" accept="image/*" onChange={e => {startRoundDraft(); setNeedsPhoto(false); setWinnerFile(e.target.files?.[0] || null)}} />
                 {(photoPreviewUrl || rounds.find(r => Number(r.round_number) === Number(roundNumber))?.winner_photo_url) && (
                   <div className="photo-crop-editor">
                     <div className="photo-crop-preview">
@@ -1336,9 +1289,10 @@ function AdminPanel() {
                   </div>
                 )}
               </div>
-            </div>
+            </details>
 
-            <button className="primary big" disabled={busy || allocationLoading || Boolean(allocationError)} onClick={saveRound}>{busy ? 'שומר…' : 'שמור מחזור'}</button>
+            <div className="vra-preview" aria-live="polite">מחזור {roundNumber} · {roundParticipants.length} שחקני ליגה · {isDraw ? 'תיקו' : roundParticipants.filter(p=>wins[p.id]).length+' מנצחים · '+(roundPoints||0)+' נק׳ לכל מנצח'}</div>
+            <button className="primary big" disabled={busy || loading || !historyReady || allocationLoading || Boolean(allocationError)} onClick={saveRound}>{busy ? 'שומר…' : 'שמור מחזור'}</button>
           </section>
         )}
 
@@ -1430,18 +1384,19 @@ function AdminPanel() {
         )}
 
         {tab === 'teams' && (
-          <TeamBuilder players={players} rounds={rounds} editSessionId={teamEditSessionId} />
+          <TeamBuilder players={players} rounds={rounds} editSessionId={teamEditSessionId} onDraftRisk={setTeamAtRisk} onResult={finishLineup} />
         )}
 
         {tab === 'analytics' && (
-          <TeamAnalytics players={players} onOpenPersonal={playerId => {
+          <TeamAnalytics players={players} initialRange={analysisRange} onOpenPersonal={(playerId,range) => {
+            setAnalysisRange(range)
             setPersonalPlayerId(playerId)
             setTab('personal')
           }} />
         )}
 
         {tab === 'personal' && (
-          <TeamAnalytics players={players} personalOnly initialPlayerId={personalPlayerId} />
+          <TeamAnalytics players={players} personalOnly initialRange={analysisRange} initialPlayerId={personalPlayerId} />
         )}
 
         {tab === 'history' && (
@@ -1467,7 +1422,7 @@ function AdminPanel() {
                           {r.winner_caption === 'תיקו בין הקבוצות ללא אלופי מחזור' && <strong className="draw-round-label">תיקו בין הקבוצות</strong>}
                           <p>{roundResults.length} שחקנים • {roundResults.reduce((sum, x) => sum + x.points, 0)} נקודות חולקו{redCardFeatureReady ? ` • ${roundResults.filter(x => x.red_card).length} כרטיסים אדומים` : ''}</p>
                         </div>
-                        <button className="secondary" onClick={() => loadRoundForEditing(r)}>ערוך מחזור</button>
+                        <button className="secondary" disabled={busy || !historyReady || loading} onClick={() => loadRoundForEditing(r)}>ערוך מחזור</button>
                       </div>
                     </article>
                   )
