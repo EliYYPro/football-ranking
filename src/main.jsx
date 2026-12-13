@@ -12,7 +12,7 @@ import './premium-v2.css'
 import './field.css'
 import { LeagueLeaders, Portrait } from './LeagueLeaders'
 import { Icon, Kit } from './FieldKit'
-import { avatarFallback, buildRankMap, compareLeaderboard, today, loadPages } from './field'
+import { avatarFallback, buildRankMap, rankPlayers, rankChanges, today, loadPages } from './field'
 
 const formatDate = (date) => {
   if (!date) return ''
@@ -38,9 +38,26 @@ const joinPlayerName = (first, last) => [first?.trim(), last?.trim()].filter(Boo
 const isCoach = (p) => String(p?.name || '').trim().replace(/\s+/g, ' ') === 'דניאל לשר'
 const coachLast = (a,b) => Number(isCoach(a)) - Number(isCoach(b))
 function TrendArrow({ trend }) {
-  if (trend === 'up') return <span className="trend-arrow up" title="עלה בדירוג">▲</span>
-  if (trend === 'down') return <span className="trend-arrow down" title="ירד בדירוג">▼</span>
-  return null
+  if (!trend) return null
+  const up = trend.from > trend.to
+  return <span dir="ltr" className={'trend-arrow ' + (up ? 'up' : 'down')} title={trend.label}>
+    {up ? '▲' : '▼'}{Math.abs(trend.from - trend.to)}
+  </span>
+}
+
+async function loadStandings() {
+  const [leaders, wins] = await Promise.all([
+    supabase.from('leaderboard').select('*'),
+    loadPages(() => supabase.from('results').select('player_id,round_id,round:rounds(round_number)')
+      .eq('won', true).order('round_id').order('player_id')),
+  ])
+  const players = (leaders.data || []).filter(p => !isCoach(p) && !isGuestPlayer(p))
+  return {
+    data: rankPlayers(players, wins.data || []),
+    wins: wins.data,
+    error: leaders.error,
+    warning: wins.error ? 'מועד הניצחון האחרון לא זמין. בשוויון מלא הסדר זמנית לפי שם.' : '',
+  }
 }
 
 function LeagueLogo({ markOnly = false }) {
@@ -289,7 +306,7 @@ function usePublicHomeData() {
     setError('')
 
     const [leadersRes, roundsRes, lineups] = await Promise.all([
-      supabase.from('leaderboard').select('*'),
+      loadStandings(),
       supabase.from('rounds').select('*').order('round_number', { ascending: false }).limit(6),
       supabase.from('public_team_archive').select('session_id,round_number,session_date,team_color,selected_count')
         .order('round_number',{ascending:false,nullsFirst:false}).order('session_date',{ascending:false}).limit(64),
@@ -310,10 +327,11 @@ function usePublicHomeData() {
       return
     }
 
-    const leaders = (leadersRes.data || []).filter(p => !isCoach(p) && !isGuestPlayer(p)).sort(compareLeaderboard)
+    if (leadersRes.warning) setError(leadersRes.warning)
+    const leaders = leadersRes.data
     const rounds = roundsRes.data || []
     const latest = rounds[0] || null
-    const nextTrendMap = {}
+    let nextTrendMap = {}
 
     if (latest) {
       const { data: latestResults, error: resultsError } = await supabase
@@ -326,27 +344,9 @@ function usePublicHomeData() {
         setError(resultsError.message || 'שגיאה בחישוב שינויי הדירוג')
       } else {
         setLatestRoundResults(latestResults || [])
-        const latestResultsMap = Object.fromEntries((latestResults || []).map(r => [r.player_id, r]))
-        const previousSnapshot = leaders.map(player => {
-          const delta = latestResultsMap[player.id]
-          return {
-            ...player,
-            total_points: Number(player.total_points || 0) - Number(delta?.points || 0),
-            total_wins: Number(player.total_wins || 0) - (delta?.won ? 1 : 0),
-          }
-        })
-
-        const currentRankMap = buildRankMap(leaders)
-        const previousRankMap = buildRankMap(previousSnapshot)
-
-        leaders.forEach(player => {
-          const currentRank = currentRankMap[player.id]
-          const previousRank = previousRankMap[player.id]
-          if (!currentRank || !previousRank) nextTrendMap[player.id] = 'same'
-          else if (currentRank < previousRank) nextTrendMap[player.id] = 'up'
-          else if (currentRank > previousRank) nextTrendMap[player.id] = 'down'
-          else nextTrendMap[player.id] = 'same'
-        })
+        if (rounds.length > 1 && leadersRes.wins) {
+          nextTrendMap = rankChanges(leaders, leadersRes.wins, latest.id, latestResults || [])
+        }
       }
     }
 
@@ -437,16 +437,16 @@ function Home() {
     </div>
     <section className="vra-box vra-standings" id="league-standings">
       <div className="vra-title"><h2>טבלת הליגה</h2><Link to="/statistics">לכל הנתונים <Icon name="arrow" size={16}/></Link></div>
-      <LeagueLeaders players={leaderboard} ranks={ranks} onOpen={remember}/>
+      <LeagueLeaders players={leaderboard} ranks={ranks} changes={trendMap} onOpen={remember}/>
       <label className="vra-search"><Icon name="search"/><input type="search" placeholder="חיפוש שחקן בטבלה" aria-label="חיפוש שחקן בטבלה" value={query} onChange={e=>setQuery(e.target.value)}/></label>
       <div className="vra-row vra-label"><span>מקום</span><span>שחקן</span><span>מגמה</span><span>ניצ׳</span><span>נק׳</span></div>
-      {shown.map(p=><Link key={p.id} className={"vra-row"+(featuredIds.has(p.id)?" vra-feature-row":"")} aria-label={p.name+', מקום '+ranks[p.id]+', '+p.total_points+' נקודות, '+p.total_wins+' ניצחונות'+(trendMap[p.id]==='up'?', עלייה בדירוג':trendMap[p.id]==='down'?', ירידה בדירוג':'')} to={'/player/'+p.id} state={{from:'/',restore:true}} onClick={remember}>
+      {shown.map(p=><Link key={p.id} className={"vra-row"+(featuredIds.has(p.id)?" vra-feature-row":"")} aria-label={p.name+', מקום '+ranks[p.id]+', '+p.total_points+' נקודות, '+p.total_wins+' ניצחונות'+(trendMap[p.id] ? ', '+trendMap[p.id].label : '')} to={'/player/'+p.id} state={{from:'/',restore:true}} onClick={remember}>
         <b className={ranks[p.id]<=3?'vra-top':''}>{ranks[p.id]}</b>
         <span><Portrait player={p}/>{p.name}</span>
         <span><TrendArrow trend={trendMap[p.id]}/></span><span>{p.total_wins}</span><strong>{p.total_points}</strong>
       </Link>)}
       {!shown.length && <div className="empty">{query?'אין שחקן מתאים לחיפוש':'אין עדיין שחקנים בטבלה'}</div>}
-      <small>הדירוג נקבע לפי נקודות ואז ניצחונות. בשוויון מלא חולקים מקום.</small>
+      <small>בשוויון נקודות מוביל מי שניצח יותר פעמים. אם גם מספר הניצחונות שווה, מוביל מי שניצח לאחרונה. בשוויון מלא הסדר לפי שם. החצים מראים בכמה מקומות כל שחקן עלה או ירד במחזור האחרון.</small>
     </section>
     {recentRounds.some(r=>r.winner_photo_url) && <section className="vra-box vra-gallery"><div className="vra-title"><h2>רגעים מהעונה</h2><Link to="/archive">לכל התמונות ←</Link></div>
       <div>{recentRounds.filter(r=>r.winner_photo_url).map(r=><button key={r.id} onClick={()=>setPhoto(r)}><img loading="lazy" src={r.winner_photo_url} alt=""/>מחזור {r.round_number}</button>)}</div></section>}
@@ -460,7 +460,6 @@ function Player() {
   const [player, setPlayer] = useState(null)
   const [history, setHistory] = useState([])
   const [place, setPlace] = useState(null)
-  const [sharedPlace, setSharedPlace] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
@@ -474,12 +473,7 @@ function Player() {
     async function load() {
       setLoading(true)
       const [leadersRes, resultsRes] = await Promise.all([
-        supabase
-          .from('leaderboard')
-          .select('*')
-          .order('total_points', { ascending: false })
-          .order('total_wins', { ascending: false })
-          .order('name'),
+        loadStandings(),
         supabase
           .from('results')
           .select('id, points, won, opponent_team, round:rounds(id, round_number, round_date)')
@@ -490,12 +484,12 @@ function Player() {
         setError(leadersRes.error?.message || resultsRes.error?.message || 'שגיאה בטעינת השחקן')
       }
 
-      const leaders = (leadersRes.data || []).filter(p => !isCoach(p) && !isGuestPlayer(p))
+      if (!leadersRes.error && !resultsRes.error) setError(leadersRes.warning)
+      const leaders = leadersRes.data
       const found = leaders.find(x => x.id === id)
       setPlayer(found || null)
       const ranks = buildRankMap(leaders)
       setPlace(found ? ranks[id] : null)
-      setSharedPlace(Boolean(found && leaders.some(p=>p.id!==id && ranks[p.id]===ranks[id])))
       setHistory((resultsRes.data || []).sort((a, b) => (b.round?.round_number || 0) - (a.round?.round_number || 0)))
       setLoading(false)
     }
@@ -517,7 +511,7 @@ function Player() {
               <img className="profile-img" src={player.photo_url || avatarFallback(player.name)} alt={player.name} onError={e=>{const fallback=avatarFallback(player.name); if(e.currentTarget.getAttribute("src")!==fallback) e.currentTarget.src=fallback}} />
               <h1>{player.name}</h1>
               <Link className="vra-link" to={'/personal-analysis?playerId='+encodeURIComponent(id)}>לניתוח האישי ולחברים לקבוצה ←</Link>
-              <div className="place">מקום {place} {sharedPlace ? 'משותף' : place === 1 ? '👑' : ''}</div>
+              <div className="place">מקום {place} {place === 1 ? '👑' : ''}</div>
               <div className="stats">
                 <div><b>{player.total_points}</b><span>נקודות</span></div>
                 <div><b>{player.total_wins}</b><span>ניצחונות</span></div>
@@ -581,39 +575,40 @@ function Login({ onLogin }) {
 
 function Admin() {
   const [session, setSession] = useState(null)
-  const [checking, setChecking] = useState(true)
-  const [isAdmin, setIsAdmin] = useState(false)
+  const [ready, setReady] = useState(false)
+  const [access, setAccess] = useState(null)
 
   useEffect(() => {
+    let active = true
+    let receivedEvent = false
+    const acceptSession = next => {
+      setSession(next)
+      setReady(true)
+      if (!next) setAccess(null)
+    }
     supabase.auth.getSession().then(({ data }) => {
-      setSession(data.session)
-      if (!data.session) setChecking(false)
+      if (active && !receivedEvent) acceptSession(data.session)
     })
     const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => {
-      setSession(nextSession)
-      if (!nextSession) {
-        setIsAdmin(false)
-        setChecking(false)
-      }
+      receivedEvent = true
+      acceptSession(nextSession)
     })
-    return () => listener.subscription.unsubscribe()
+    return () => { active = false; listener.subscription.unsubscribe() }
   }, [])
 
   useEffect(() => {
     if (!session) return
     let cancelled = false
-    setChecking(true)
+    // Recheck on refresh without tearing down the same user's open form.
     supabase.rpc('is_admin').then(({ data, error }) => {
-      if (cancelled) return
-      setIsAdmin(!error && data === true)
-      setChecking(false)
+      if (!cancelled) setAccess({userId:session.user.id, allowed:!error && data === true})
     })
     return () => { cancelled = true }
   }, [session])
 
-  if (checking) return <div className="center-screen">טוען…</div>
+  if (!ready || (session && access?.userId !== session.user.id)) return <div className="center-screen">טוען…</div>
   if (!session) return <Login onLogin={() => supabase.auth.getSession().then(({ data }) => setSession(data.session))} />
-  if (!isAdmin) {
+  if (!access.allowed) {
     return (
       <div className="center-screen">
         <div className="card denied">
@@ -625,7 +620,7 @@ function Admin() {
     )
   }
 
-  return <AdminPanel />
+  return <AdminPanel key={session.user.id} />
 }
 
 const ROUND_DRAFT_KEY = 'football-round-draft-v1'
@@ -1112,6 +1107,7 @@ function AdminPanel() {
   }
 
   function changeTab(nextTab) {
+    if (nextTab === tab) return
     if (tab==='teams' && nextTab!=='teams' && teamAtRisk && !window.confirm('הטיוטה לא נשמרה. מעבר מסך יאבד את השינויים. להמשיך?')) return
     if (nextTab === 'teams' && tab !== 'teams') setTeamEditSessionId(null)
     if (tab === 'teams' && nextTab !== 'teams' && !teamAtRisk && hasTeamDraft() && !window.confirm('יש חלוקת כוחות באמצע עריכה. האם אתה בטוח שברצונך לעזוב את המסך? הטיוטה נשמרת ותוכל לחזור אליה.')) return
@@ -1387,16 +1383,14 @@ function AdminPanel() {
           <TeamBuilder players={players} rounds={rounds} editSessionId={teamEditSessionId} onDraftRisk={setTeamAtRisk} onResult={finishLineup} />
         )}
 
-        {tab === 'analytics' && (
-          <TeamAnalytics players={players} initialRange={analysisRange} onOpenPersonal={(playerId,range) => {
-            setAnalysisRange(range)
-            setPersonalPlayerId(playerId)
-            setTab('personal')
-          }} />
-        )}
-
-        {tab === 'personal' && (
-          <TeamAnalytics players={players} personalOnly initialRange={analysisRange} initialPlayerId={personalPlayerId} />
+        {(tab === 'analytics' || tab === 'personal') && (
+          <TeamAnalytics players={players} playersLoading={loading} personalOnly={tab === 'personal'}
+            adminRange={analysisRange} onRangeChange={setAnalysisRange}
+            adminId={personalPlayerId} onPlayerChange={setPersonalPlayerId}
+            onOpenPersonal={playerId => {
+              setPersonalPlayerId(playerId)
+              changeTab('personal')
+            }} />
         )}
 
         {tab === 'history' && (
