@@ -1,6 +1,21 @@
 import React, {useEffect, useRef, useState} from 'react'
 import {supabase} from './supabase'
 import {canDraw, drawOnce, isOrder, shuffleKits} from './drawOrder.js'
+import {createDrawSound, readDrawMute} from './drawSound.js'
+
+const revealTimes = [1350,2450,3350,4120]
+
+function SoundButton({muted,onToggle}) {
+  const label = muted ? 'הפעלת צלילי ההגרלה' : 'השתקת צלילי ההגרלה'
+  return <button type="button" className="ko-sound" aria-label={label} title={label}
+    data-muted={muted} onClick={onToggle}>
+    <svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor"
+      strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M3 9h4l5-4v14l-5-4H3z"/>
+      {muted ? <path d="m16 10 5 5m0-5-5 5"/> : <path d="M15.6 8.8a5 5 0 0 1 0 6.4M18.5 6a9 9 0 0 1 0 12"/>}
+    </svg>
+  </button>
+}
 
 const kits = {
   pink:['#ff80c0','#af2161','#571443'], blue:['#2876ff','#1137ab','#fff'],
@@ -47,7 +62,7 @@ function Reveal({teams, index, visible, waiting}) {
   </div>
 }
 
-function DrawScreen({session, order, colors, onClose, replayOnly}) {
+function DrawScreen({session, order, colors, onClose, replayOnly, sound, muted, onToggle}) {
   const ref = useRef(null)
   const teams = order.map(k=>colors.find(t=>t.key===k))
   const [run,setRun] = useState(replayOnly ? 0 : 1)
@@ -61,14 +76,26 @@ function DrawScreen({session, order, colors, onClose, replayOnly}) {
   useEffect(()=>{
     if (!run || done) return
     const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    const timers = [1350,2450,3350,4120].slice(0,order.length).map((delay,i)=>
+    const timers = revealTimes.slice(0,order.length).map((delay,i)=>
       setTimeout(()=>setRevealed(i+1),reduce ? 0 : delay))
     return ()=>timers.forEach(clearTimeout)
   },[run,done,order.length])
+  useEffect(()=>{
+    if (!run) return
+    const hide = ()=>{ if (document.hidden) sound.silence() }
+    document.addEventListener('visibilitychange',hide)
+    if (done) sound.play('crowd')
+    else if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches)
+      sound.play('roll',revealTimes[order.length-1]/1000)
+    return ()=>{
+      document.removeEventListener('visibilitychange',hide)
+      sound.silence()
+    }
+  },[sound,run,done,order.length])
   return <dialog ref={ref} className="ko-dialog" onCancel={e=>{e.preventDefault();onClose()}}
     aria-labelledby="ko-title" dir="rtl">
     <div className="ko-stage" key={run}>
-      <header><span dir="ltr">VRA</span><strong>{session.demo ? "הדגמה" : "מחזור "+session.round_number} · {teams.length} קבוצות</strong>
+      <header><SoundButton muted={muted} onToggle={onToggle}/><strong>{session.demo ? "הדגמה" : "מחזור "+session.round_number} · {teams.length} קבוצות</strong>
         <button type="button" aria-label="סגירה" onClick={onClose}>×</button></header>
       <div className="ko-spot">
         <div className="ko-label">הגרלת סדר המשחקים</div>
@@ -92,7 +119,7 @@ function DrawScreen({session, order, colors, onClose, replayOnly}) {
       <div className="ko-buttons">
         {done ? <>
           <button type="button" className="ko-primary" onClick={onClose}>סיום</button>
-          <button type="button" onClick={()=>{setRevealed(0);setRun(r=>r+1)}}>צפייה חוזרת</button>
+          <button type="button" onClick={()=>{sound.unlock();setRevealed(0);setRun(r=>r+1)}}>צפייה חוזרת</button>
         </> : <button type="button" onClick={()=>setRevealed(teams.length)}>דילוג לתוצאה</button>}
       </div>
       <span className="ko-sr" role="status">{done ? teams[0].name+' נגד '+teams[1].name+'. סדר הכניסה לפי התור הוא '+teams.slice(2).map(t=>t.name).join(', ') : 'ההגרלה בעיצומה'}</span>
@@ -108,13 +135,29 @@ export default function OpeningDraw({session, colors, onSaved, archive=false}) {
   const [error,setError] = useState('')
   const [screen,setScreen] = useState(null)
   const lock = useRef(false)
-  if (!canDraw(session,colors)) return null
+  const [sound] = useState(createDrawSound)
+  const [muted,setMuted] = useState(readDrawMute)
+  const eligible = canDraw(session,colors)
+  useEffect(()=>{
+    if (eligible && !archive) sound.preload()
+    return ()=>sound.close()
+  },[sound,eligible,archive])
+  function toggleSound() {
+    sound.mute(!muted,Boolean(screen))
+    setMuted(!muted)
+  }
+  function close() {
+    sound.close()
+    setScreen(null)
+  }
+  if (!eligible) return null
   const order = session.opening_order
   const ready = isOrder(order,session.selected_team_colors)
   if (archive && !ready) return null
   const names = keys=>keys.map(key=>colors.find(c=>c.key===key).name)
   async function open() {
     if (lock.current) return
+    if (!ready) sound.unlock()
     if (session.demo) {setScreen({order:shuffleKits(session.selected_team_colors),replayOnly:false});return}
     if (ready) {setScreen({order,replayOnly:true});return}
     lock.current = true
@@ -125,18 +168,22 @@ export default function OpeningDraw({session, colors, onSaved, archive=false}) {
       onSaved(result)
       setScreen({order:result,replayOnly:false})
     } catch {
+      sound.close()
       setError('לא ניתן לאשר את סדר המשחקים. בדקו את החיבור או רעננו את החלוקה ונסו שוב.')
     } finally {lock.current=false;setBusy(false)}
   }
   return <>
-    <button type="button" className="ko-launch" disabled={busy} onClick={open}>
-      <span className="ko-mini" aria-hidden="true">{(ready?order:session.selected_team_colors).map(key=><Jersey color={key} key={key}/>)}</span>
-      <span><strong>{busy?'מאשרים את ההגרלה…':ready?'סדר המשחקים':session.demo?'הגרלת פתיחה לדוגמה':'הגרלת פתיחה'}</strong>
-        <small>{ready?names(order.slice(0,2)).join(' נגד ')+' · אחריהן '+names(order.slice(2)).join(' ואז '):session.demo?'כל לחיצה מגרילה סדר חדש':'מחזור '+session.round_number+' · מי עולה ראשון?'}</small>
-      </span>
-      <span className="ko-arrow" aria-hidden="true">←</span>
-    </button>
-    {error && <div className="notice error-box" role="alert">{error}</div>}
-    {screen && <DrawScreen session={session} colors={colors} {...screen} onClose={()=>setScreen(null)}/>}
+    <div className="ko-launch-row">
+      <SoundButton muted={muted} onToggle={toggleSound}/>
+      <button type="button" className="ko-launch" disabled={busy} onClick={open}>
+        <span className="ko-mini" aria-hidden="true">{(ready?order:session.selected_team_colors).map(key=><Jersey color={key} key={key}/>)}</span>
+        <span><strong>{busy?'מאשרים את ההגרלה…':ready?'סדר המשחקים':session.demo?'הגרלת פתיחה לדוגמה':'הגרלת פתיחה'}</strong>
+          <small>{ready?names(order.slice(0,2)).join(' נגד ')+' · אחריהן '+names(order.slice(2)).join(' ואז '):session.demo?'כל לחיצה מגרילה סדר חדש':'מחזור '+session.round_number+' · מי עולה ראשון?'}</small>
+        </span>
+      </button>
+      {error && <div className="notice error-box" role="alert">{error}</div>}
+    </div>
+    {screen && <DrawScreen session={session} colors={colors} {...screen} onClose={close}
+      sound={sound} muted={muted} onToggle={toggleSound}/>}
   </>
 }
