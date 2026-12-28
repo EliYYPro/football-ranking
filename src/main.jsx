@@ -11,6 +11,7 @@ import './styles.css'
 import './premium-v2.css'
 
 import './field.css'
+import './opening-draw.css'
 import { LeagueLeaders, Portrait } from './LeagueLeaders'
 import { Icon, Kit } from './FieldKit'
 import { avatarFallback, buildRankMap, rankPlayers, rankChanges, today, loadPages } from './field'

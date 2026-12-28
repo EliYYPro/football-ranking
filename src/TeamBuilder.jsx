@@ -1,6 +1,7 @@
 import { avatarFallback, today, loadPages } from './field'
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { supabase } from './supabase'
+import OpeningDraw from './OpeningDraw'
 import { isGuestPlayer, guestLevel, guestSkillProfile, guestDisplayName, guestBadge } from './guestPlayers'
 import { readDraft as readSavedDraft, saveDraft, clearDraft, hasMeaningfulTeamDraft, formatDraftTime } from './adminDrafts'
 
@@ -575,6 +576,7 @@ export function TeamHistoryPanel({ players = [], onEdit = null }) {
             </button>
             {expandedId === session.id && (
               <>
+                <OpeningDraw session={session} colors={TEAM_COLORS} archive/>
                 {onEdit && <div className="tb-admin-history-edit"><button type="button" className="secondary" onClick={() => onEdit(session.id)}>✎ ערוך חלוקת כוחות – מחזור {session.round_number}</button></div>}
                 <div className="tb-archive-team-grid">
                 {TEAM_COLORS.filter(team => rows.some(r => r.team_color === team.key)).map(team => (
@@ -648,6 +650,10 @@ export default function TeamBuilder({ players = [], rounds = [], editSessionId =
   const [savedNumber, setSavedNumber] = useState(null)
   const [loadFailed, setLoadFailed] = useState(false)
   const [editingSessionId, setEditingSessionId] = useState(initialDraft.editingSessionId || null)
+  const lastSaved = sessions.find(s=>s.status==='confirmed' && s.round_number)
+  const drawSession = savedNumber == null ? lastSaved : sessions.find(s=>s.round_number===savedNumber)
+  const showDraw = !loading && !editingSessionId && !selectedIds.length && !draftTeams &&
+    drawSession && !rounds.some(r=>Number(r.round_number)===Number(drawSession.round_number))
   useEffect(()=>{
     if (loading || loadFailed || hydrated || !players.length) return
     if (initialDraft.editingSessionId && !initialDraft.editRevision) {
@@ -1046,10 +1052,10 @@ export default function TeamBuilder({ players = [], rounds = [], editSessionId =
     setUndoStack([])
     setLockedColorKeys([])
     clearDraft('football-team-draft')
+    setSavedNumber(number)
     await loadPrivateData()
     if (!wasEditing) {
       setRoundNumber(number + 1)
-      setSavedNumber(number)
       setSearch(''); setAttendanceFilter('all')
     }
     window.scrollTo(0,0)
@@ -1117,7 +1123,10 @@ export default function TeamBuilder({ players = [], rounds = [], editSessionId =
       {draftFailed && <div role="alert" className="notice error-box">הטיוטה לא נשמרה במכשיר. השאר את המסך פתוח עד לאישור החלוקה.</div>}
       {message && <div className={`tb-message ${message.startsWith('שגיאה') ? 'error-box' : 'status'}`}>{message}</div>}
 
-      {savedNumber && onResult && !editingSessionId && !selectedIds.length && <button className="primary vra-finish" onClick={()=>onResult(savedNumber)}>לעדכון תוצאת מחזור {savedNumber} ←</button>}
+      {showDraw && <OpeningDraw key={drawSession.id+'-'+drawSession.revision}
+        session={drawSession} colors={TEAM_COLORS}
+        onSaved={order=>setSessions(list=>list.map(s=>s.id===drawSession.id ? {...s,opening_order:order} : s))}/>}
+      {savedNumber && !rounds.some(r=>Number(r.round_number)===savedNumber) && onResult && !editingSessionId && !selectedIds.length && <button className="primary vra-finish" onClick={()=>onResult(savedNumber)}>לעדכון תוצאת מחזור {savedNumber} ←</button>}
       <div className="card tb-round-setup">
         <div><span className="eyebrow">שלב 1</span><h2>מחזור ותאריך</h2><p>{editingSessionId ? 'עריכת מחזור שמור דרך הארכיון. מספר המחזור נעול.' : `מחזור חדש מתחיל ב־${nextRoundNumber}. מחזורים קודמים נעולים לעריכה דרך הארכיון.`}</p></div>
         <div className="tb-round-fields">
