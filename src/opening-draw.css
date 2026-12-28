@@ -53,9 +53,17 @@ html:has(.ko-dialog[open]){overflow:hidden}
 .ko-buttons button{flex:1}
 #root .ko-buttons button.ko-primary{background:var(--mint);color:var(--night);border-color:var(--mint)}
 .ko-sr{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden}
-.ko-burst{position:absolute;inset:0;pointer-events:none;overflow:hidden;z-index:2}
-.ko-burst i{position:absolute;top:-16px;width:7px;height:13px;border-radius:2px;animation:ko-fall 1.45s ease-in both}
-@keyframes ko-fall{0%{opacity:1}80%{opacity:1}100%{transform:translate(var(--drift),90vh) rotate(520deg) rotateY(600deg);opacity:0}}
+.ko-burst{position:absolute;inset:0;pointer-events:none;overflow:hidden;z-index:2;container-type:size;--fall-height:100vh}
+@supports (height:100cqh){.ko-burst{--fall-height:100cqh}}
+/* Keep the whole path in one transform, from above the draw to below its clip. */
+.ko-burst i{position:absolute;top:-16px;width:7px;height:13px;border-radius:2px;animation:ko-fall 2.15s linear}
+.ko-burst i:nth-child(3n){animation-duration:1.95s;--turn:-435deg}
+.ko-burst i:nth-child(3n+1){animation-duration:2.35s;--turn:390deg}
+.ko-burst i:nth-child(even){width:5px;height:11px}
+@keyframes ko-fall{
+ from{transform:translate3d(0,0,0) rotate(0deg)}
+ to{transform:translate3d(var(--drift),calc(var(--fall-height) + 32px),0) rotate(var(--turn,510deg))}
+}
 @keyframes ko-pop{from{opacity:.2;transform:translateY(-12px) scale(.68)}to{opacity:1;transform:none}}
 @keyframes ko-roll{to{transform:translateY(-50%)}}
 @media(max-width:540px){
