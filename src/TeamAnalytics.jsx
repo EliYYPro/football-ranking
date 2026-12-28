@@ -94,9 +94,12 @@ export default function TeamAnalytics({
 }) {
   const navigate = useNavigate()
   const [publicPlayers, setPublicPlayers] = useState([])
-  const visiblePlayers = useMemo(()=>(publicView ? publicPlayers : players).filter(p => !isGuestPlayer(p)),[publicView, publicPlayers, players])
   const [sessions, setSessions] = useState([])
   const [assignments, setAssignments] = useState([])
+  const visiblePlayers = useMemo(()=>{
+    const historical = new Set(assignments.map(a=>a.player_id))
+    return (publicView ? publicPlayers : players).filter(p=>!isGuestPlayer(p) && (!p.deleted_at || historical.has(p.id)))
+  },[publicView, publicPlayers, players, assignments])
   const [roundAppearances, setRoundAppearances] = useState({})
   const [redCardEntries, setRedCardEntries] = useState([])
   const [redCardsReady, setRedCardsReady] = useState(false)

@@ -230,3 +230,33 @@ body:has(.vra-pitch[open]){overflow:hidden}
 @media (min-width:900px) {
   html:has(.admin-theme){scrollbar-gutter:stable}
 }
+
+/* Keep every roster action on one line, with a separate confirmation for removal. */
+#root .admin-theme .manage-list-v3 .manage-actions{display:grid!important;grid-template-columns:repeat(4,minmax(0,1fr))!important;gap:6px;min-width:0}
+#root .admin-theme .manage-list-v3 .guest-player-row .manage-actions{grid-template-columns:repeat(2,minmax(0,1fr))!important}
+#root .admin-theme .manage-list-v3 .manage-actions button{min-height:44px;min-width:0!important;padding-inline:4px!important;white-space:nowrap}
+#root .admin-theme button.vra-remove{border-radius:11px;font-family:inherit;font-weight:700;cursor:pointer;background:#321e30!important;color:#ffadb8!important;border:1px solid #844057!important}
+#root .admin-theme .vra-bin{color:#cce0f5;background:#11263d;border:1px solid #2f4a6b;border-radius:15px;padding:0 15px;margin:16px 0}
+#root .vra-bin summary{cursor:pointer;line-height:1.4;padding:14px 0;font-weight:700}
+#root .vra-bin>div{display:flex;gap:12px;align-items:center;justify-content:space-between;min-height:68px;border-top:1px solid var(--stroke);padding:8px 0}
+#root .vra-bin>div span{overflow-wrap:anywhere}
+#root .vra-bin small{display:block;color:#adc4df}
+#root .admin-theme button.vra-recover{min-height:44px;background:#123a42!important;color:var(--mint)!important;border:1px solid #327269!important;font-weight:700;border-radius:12px;padding:8px 16px}
+#root .vra-removal{width:min(390px,calc(100% - 32px));max-height:90dvh;margin:auto;padding:22px;color:#fff;background:#10233b;border:1px solid #365271;border-radius:20px;box-shadow:0 20px 64px #0006;text-align:right}
+#root .vra-removal::backdrop{background:#020b18c9}
+#root .vra-removal h2{font-size:23px;line-height:1.4;margin:0;overflow-wrap:anywhere}
+#root .vra-removal p{font-size:16px;color:#ccdbef;line-height:1.55;margin:12px 0 20px}
+#root .vra-removal p[role=alert]{color:#ffacb9}
+#root .vra-removal>div{display:flex;gap:10px}
+#root .vra-removal button{flex:1;border-radius:12px;min-height:46px;background:#1b3856;color:#fff;border:1px solid #395879;font-size:16px;font-weight:700}
+#root .vra-removal button.vra-confirm-remove{background:#b62347!important;border-color:#db4364!important;color:white!important}
+#root .vra-roster-notice{position:fixed;z-index:1500;bottom:calc(20px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);width:max-content;max-width:90vw;background:#0f3841;color:var(--mint);border:1px solid #327269;box-shadow:0 6px 32px #0006;border-radius:15px;padding:14px 22px;pointer-events:none;overflow-wrap:anywhere}
+
+#root .admin-main:has(.manage-list-v3),#root .manage-list-v3 :is(.player,.player-text){min-width:0}
+#root .manage-list-v3 .player-text :is(b,small){white-space:normal!important;overflow-wrap:anywhere}
+#root .admin-theme .manage-list-v3 .inactive-row{opacity:1}
+#root .admin-theme .manage-list-v3 .inactive-row>.player{opacity:.7}
+@media(min-width:721px){
+  #root .manage-list-v3>div:not(.editing-row){grid-template-columns:minmax(0,1fr) 90px 68px 268px!important;gap:10px!important}
+  #root .manage-list-v3 .manage-actions button{font-size:14px}
+}

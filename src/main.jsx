@@ -4,6 +4,7 @@ import { BrowserRouter, Routes, Route, Link, NavLink, useNavigate, useParams, us
 import { supabase } from './supabase'
 import TeamBuilder, { RatingEditor, TeamHistoryPanel, TEAM_COLORS, overallRating, ratingLevelClass, hasTeamDraft, CoachAvatar, GuestAvatar } from './TeamBuilder'
 import TeamAnalytics from './TeamAnalytics'
+import {PlayerBin, RemovalDialog} from './PlayerRemoval'
 import { isGuestPlayer, isLeaguePlayer, guestLevel, guestDisplayName, guestBadge } from './guestPlayers'
 import { readDraft as readSavedDraft, saveDraft, clearDraft, formatDraftTime } from './adminDrafts'
 import './styles.css'
@@ -821,7 +822,23 @@ function AdminPanel() {
     setStatus('טיוטת המחזור נמחקה. אפשר להתחיל מחזור חדש.')
   }
 
-  const managedPlayers = [...players].sort((a,b) => {
+  const [removal, setRemoval] = useState(null)
+  const [rosterNotice, setRosterNotice] = useState('')
+  useEffect(()=>{
+    if (!rosterNotice) return
+    const timer = setTimeout(()=>setRosterNotice(''),4000)
+    return ()=>clearTimeout(timer)
+  },[rosterNotice])
+
+  function applyRosterChange(updated) {
+    setPlayers(list => list.map(p => p.id===updated.id ? updated : p))
+    if (updated.deleted_at && personalPlayerId === updated.id) setPersonalPlayerId(null)
+    setStatus('')
+    setRemoval(null)
+    setRosterNotice(updated.name + (updated.deleted_at ? ' הועבר לשחקנים שנמחקו' : ' שוחזר בהצלחה'))
+  }
+  const deletedPlayers = players.filter(p=>p.deleted_at).sort((a,b)=>Date.parse(b.deleted_at)-Date.parse(a.deleted_at))
+  const managedPlayers = players.filter(p=>!p.deleted_at).sort((a,b) => {
     const tier = p => isGuestPlayer(p) ? 2 : isCoach(p) ? 1 : 0
     return tier(a) - tier(b) ||
       (isGuestPlayer(a) && isGuestPlayer(b) ? guestLevel(a) - guestLevel(b) : 0) ||
@@ -1084,7 +1101,7 @@ function AdminPanel() {
         payload.guest_level = isGuest ? Number(editGuestLevel) : null
         payload.is_active = isGuest ? false : isGuestPlayer(player) ? true : player.is_active
       }
-      const { error } = await supabase.from('players').update(payload).eq('id', player.id)
+      const { error } = await supabase.from('players').update(payload).eq('id', player.id).is('deleted_at',null).select('id').single()
 
       if (error) throw error
 
@@ -1100,7 +1117,7 @@ function AdminPanel() {
 
   async function togglePlayer(player) {
     setBusy(true)
-    const { error } = await supabase.from('players').update({ is_active: !player.is_active }).eq('id', player.id)
+    const { error } = await supabase.from('players').update({ is_active: !player.is_active }).eq('id', player.id).is('deleted_at',null).select('id').single()
     setBusy(false)
     setStatus(error ? `שגיאה: ${error.message}` : (player.is_active ? 'השחקן הוסר מהטבלה הציבורית.' : 'השחקן הוחזר לטבלה ✅'))
     if (!error) loadData()
@@ -1306,9 +1323,12 @@ function AdminPanel() {
               <button className="primary" disabled={busy}>{busy ? 'מוסיף…' : 'הוסף שחקן'}</button>
             </form>
 
+            <PlayerBin players={deletedPlayers} disabled={busy || loading} onSelect={setRemoval}/>
+            {removal && <RemovalDialog player={removal} onClose={()=>setRemoval(null)} onChange={applyRosterChange}/>}
+            {rosterNotice && <div className="vra-roster-notice" role="status">{rosterNotice}</div>}
             <div className="card manage-list manage-list-v3">
-              {players.length > 0 && <div className="manage-list-head"><span>שחקן</span><span>דירוג שחקן</span><span>סטטוס</span><span>פעולות</span></div>}
-              {players.length === 0 ? <div className="empty">עדיין אין שחקנים.</div> : managedPlayers.map(p => {
+              {managedPlayers.length > 0 && <div className="manage-list-head"><span>שחקן</span><span>דירוג שחקן</span><span>סטטוס</span><span>פעולות</span></div>}
+              {managedPlayers.length === 0 ? <div className="empty">{loading ? 'טוען…' : 'אין שחקנים ברשימה.'}</div> : managedPlayers.map(p => {
                 const playerOverall = overallRating(ratings[p.id])
                 return (
                 <div key={p.id} className={`${!p.is_active && !isGuestPlayer(p) ? 'inactive-row ' : ''}${isCoach(p) ? 'coach-row ' : ''}${isGuestPlayer(p) ? 'guest-player-row ' : ''}${editingPlayerId === p.id ? 'editing-row' : ''}`.trim()}>
@@ -1367,9 +1387,11 @@ function AdminPanel() {
                       <span className="manage-actions">
                         {!isGuestPlayer(p) && <button type="button" className="secondary skill-button" onClick={() => setRatingPlayer(p)}>נתונים</button>}
                         <button type="button" className="secondary" onClick={() => startEditPlayer(p)}>ערוך</button>
-                        {!isGuestPlayer(p) && <button type="button" className={p.is_active ? 'danger soft' : 'restore'} onClick={() => togglePlayer(p)}>
+                        {!isGuestPlayer(p) && <button type="button" className={p.is_active ? 'secondary' : 'restore'} disabled={busy || loading} onClick={() => togglePlayer(p)}>
                           {p.is_active ? 'הסתר' : 'החזר'}
                         </button>}
+                        <button type="button" className="vra-remove" disabled={busy || loading}
+                          aria-label={'מחק את '+p.name} onClick={()=>setRemoval(p)}>מחק</button>
                       </span>
                     </>
                   )}

@@ -607,7 +607,7 @@ export default function TeamBuilder({ players = [], rounds = [], editSessionId =
     const saved = readDraft()
     return saved
   })
-  const activePlayers = useMemo(() => players.filter(p => p.is_active || isGuestPlayer(p)).sort((a,b) => {
+  const activePlayers = useMemo(() => players.filter(p => !p.deleted_at && (p.is_active || isGuestPlayer(p))).sort((a,b) => {
     const tier = p => isGuestPlayer(p) ? 2 : isCoach(p) ? 1 : 0
     return tier(a) - tier(b) ||
       (isGuestPlayer(a) && isGuestPlayer(b) ? guestLevel(a) - guestLevel(b) : 0) ||
@@ -653,6 +653,13 @@ export default function TeamBuilder({ players = [], rounds = [], editSessionId =
     if (initialDraft.editingSessionId && !initialDraft.editRevision) {
       setMessage('טיוטה ישנה נשמרה במכשיר. יש לפתוח מחדש את החלוקה מההיסטוריה כדי לערוך את הגרסה המעודכנת.')
     }
+    const removed = new Set(players.filter(p=>p.deleted_at).map(p=>p.id))
+    if (initialDraft.selectedIds?.some(id=>removed.has(id))) {
+      setSelectedIds(ids=>ids.filter(id=>!removed.has(id)))
+      setBalanceScore(null)
+      setMessage('שחקנים שנמחקו הוסרו מהטיוטה. יש לבדוק את החלוקה לפני השמירה.')
+    }
+    if (removed.has(initialDraft.pair?.a) || removed.has(initialDraft.pair?.b)) forgetPair()
     if (initialDraft.draftTeams) {
       const restored = Object.fromEntries(Object.entries(initialDraft.draftTeams).map(([key,list])=>[key,list.map(item=>{
         const player = activePlayers.find(p=>p.id===(item.id||item))
@@ -953,7 +960,12 @@ export default function TeamBuilder({ players = [], rounds = [], editSessionId =
     if (playerId) movePlayer(playerId, targetColor)
   }
 
+  function containsDeletedPlayer(sessionId) {
+    return players.some(p=>p.deleted_at && assignments.some(a=>a.session_id===sessionId && a.player_id===p.id))
+  }
+  const deletedParticipantMessage = 'בחלוקה זו יש שחקן שנמחק. כדי לערוך אותה יש לשחזר אותו תחילה בניהול שחקנים.'
   function validateTeams() {
+    if (editingSessionId && containsDeletedPlayer(editingSessionId)) return deletedParticipantMessage
     if (!draftTeams) return 'לא נוצרה חלוקה.'
     if (!editingSessionId && Number(roundNumber)<nextRoundNumber) return 'המחזור כבר נשמר. בחר מספר חדש או פתח מההיסטוריה.'
     if (activeTeamDefs.length !== teamCount) return 'מספר צבעי הקבוצות אינו תואם.'
@@ -1062,6 +1074,11 @@ export default function TeamBuilder({ players = [], rounds = [], editSessionId =
   }, [hydrated, editSessionId, loading, sessions, assignments, ratings, players])
 
   function loadSavedSession(session) {
+    if (containsDeletedPlayer(session.id)) {
+      setMessage(deletedParticipantMessage)
+      window.scrollTo({top:0,behavior:'instant'})
+      return
+    }
     forgetPair()
     setEditRevision(session.revision || 0)
     const rows = assignments.filter(a => a.session_id === session.id)
