@@ -10,6 +10,8 @@ const bundle=await build({stdin:{contents:src,resolveDir:process.cwd()+'/src',lo
 const local={exports:{}}
 new Function('module','exports',bundle.outputFiles[0].text)(local,local.exports)
 const b=local.exports
+assert.deepEqual(b.defaultKits(3),['pink','blue','white'])
+assert.deepEqual(b.defaultKits(4),['pink','blue','white','yellow'])
 const seeds=Array.from({length:30},(_,i)=>{
  const rating={...b.emptyRating,passing:1+i%10,technical:1+(i%7),speed:3+i%5,goalkeeper:2+i%6,preferred_position:['general','defense','attack'][i%3]}
  return {id:String(i+1),rating,overall:b.overallRating(rating)}

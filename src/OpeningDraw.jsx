@@ -1,6 +1,6 @@
 import React, {useEffect, useRef, useState} from 'react'
 import {supabase} from './supabase'
-import {canDraw, drawOnce, isOrder} from './drawOrder.js'
+import {canDraw, drawOnce, isOrder, shuffleKits} from './drawOrder.js'
 
 const kits = {
   pink:['#ff80c0','#af2161','#571443'], blue:['#2876ff','#1137ab','#fff'],
@@ -68,7 +68,7 @@ function DrawScreen({session, order, colors, onClose, replayOnly}) {
   return <dialog ref={ref} className="ko-dialog" onCancel={e=>{e.preventDefault();onClose()}}
     aria-labelledby="ko-title" dir="rtl">
     <div className="ko-stage" key={run}>
-      <header><span dir="ltr">VRA</span><strong>מחזור {session.round_number} · {teams.length} קבוצות</strong>
+      <header><span dir="ltr">VRA</span><strong>{session.demo ? "הדגמה" : "מחזור "+session.round_number} · {teams.length} קבוצות</strong>
         <button type="button" aria-label="סגירה" onClick={onClose}>×</button></header>
       <div className="ko-spot">
         <div className="ko-label">הגרלת סדר המשחקים</div>
@@ -115,6 +115,7 @@ export default function OpeningDraw({session, colors, onSaved, archive=false}) {
   const names = keys=>keys.map(key=>colors.find(c=>c.key===key).name)
   async function open() {
     if (lock.current) return
+    if (session.demo) {setScreen({order:shuffleKits(session.selected_team_colors),replayOnly:false});return}
     if (ready) {setScreen({order,replayOnly:true});return}
     lock.current = true
     setBusy(true)
@@ -130,8 +131,8 @@ export default function OpeningDraw({session, colors, onSaved, archive=false}) {
   return <>
     <button type="button" className="ko-launch" disabled={busy} onClick={open}>
       <span className="ko-mini" aria-hidden="true">{(ready?order:session.selected_team_colors).map(key=><Jersey color={key} key={key}/>)}</span>
-      <span><strong>{busy?'מאשרים את ההגרלה…':ready?'סדר המשחקים':'הגרלת פתיחה'}</strong>
-        <small>{ready?names(order.slice(0,2)).join(' נגד ')+' · אחריהן '+names(order.slice(2)).join(' ואז '):'מחזור '+session.round_number+' · מי עולה ראשון?'}</small>
+      <span><strong>{busy?'מאשרים את ההגרלה…':ready?'סדר המשחקים':session.demo?'הגרלת פתיחה לדוגמה':'הגרלת פתיחה'}</strong>
+        <small>{ready?names(order.slice(0,2)).join(' נגד ')+' · אחריהן '+names(order.slice(2)).join(' ואז '):session.demo?'כל לחיצה מגרילה סדר חדש':'מחזור '+session.round_number+' · מי עולה ראשון?'}</small>
       </span>
       <span className="ko-arrow" aria-hidden="true">←</span>
     </button>

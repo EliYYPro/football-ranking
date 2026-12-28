@@ -1446,7 +1446,7 @@ function AdminPanel() {
                 })}
               </div>
             ) : (
-              <TeamHistoryPanel players={players} onEdit={editSavedTeamAllocation} />
+              <TeamHistoryPanel players={players} rounds={rounds} ready={historyReady && !loading} onEdit={editSavedTeamAllocation} />
             )}
           </section>
         )}

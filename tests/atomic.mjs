@@ -18,7 +18,7 @@ create table rounds(id uuid primary key default gen_random_uuid(),round_number i
 create table results(id uuid primary key default gen_random_uuid(),round_id uuid references rounds,player_id uuid references players,points int check(points between 0 and 3),won boolean,red_card boolean,opponent_team text,unique(round_id,player_id));
 create table training_sessions(id uuid primary key default gen_random_uuid(),round_number int,session_date date not null,preferred_team_size smallint not null check(preferred_team_size in (4,5,6)),team_count smallint not null check(team_count between 2 and 6),selected_team_colors text[] not null,selected_count int not null check(selected_count>0),balance_score numeric,status text not null check(status='confirmed'),created_by uuid default auth.uid(),check(cardinality(selected_team_colors)=team_count));
 create unique index session_number on training_sessions(round_number) where round_number is not null;
-create table training_assignments(session_id uuid references training_sessions,player_id uuid references players,team_color text,team_position int,primary key(session_id,player_id));
+create table training_assignments(session_id uuid references training_sessions on delete cascade,player_id uuid references players,team_color text,team_position int,primary key(session_id,player_id));
 grant select,insert,update,delete on all tables in schema public to authenticated;
 `)
 await db.exec(fs.readFileSync(new URL('../database-upgrade-guest-players.sql',import.meta.url),'utf8'))
@@ -29,6 +29,10 @@ for(const table of ['players','results','rounds','training_sessions','training_a
 }
 await db.exec(sql)
 await db.exec(sql)
+for (const file of ['opening-draw','protect-played-lineups']) {
+  const migration=fs.readFileSync(new URL(`../db/${file}.sql`,import.meta.url),'utf8')
+  await db.exec('begin;'+migration+'commit;')
+}
 assert.equal((await one("select bool_and(not has_function_privilege('anon',oid,'execute') and has_function_privilege('authenticated',oid,'execute') and not prosecdef) as ok from pg_proc where proname in ('vra_save_teams','vra_save_round')")).ok,true)
 for(let i=1;i<=6;i++) await one('insert into players(id,is_guest,guest_level) values($1,$2,case when $2 then 5 end) returning id',id(i),i===6)
 const session={round_number:12,session_date:'2026-12-09',preferred_team_size:5,team_count:2,selected_team_colors:['pink','blue'],selected_count:4,balance_score:92}
@@ -69,6 +73,7 @@ const fails=result.map(r=>({...r,points:r.won?3:0}))
 await denied('rollback after inserting new round',()=>save(round,fails),/test_fail2/)
 let r=await save()
 assert.equal(r.count,4)
+await denied('delete played lineup',()=>db.query('delete from training_sessions where id=$1',[a.id]),/Round already recorded/)
 await denied('duplicate result',()=>save(),/התוצאה/)
 await denied('failed edit preserves old result',()=>save({...round,winner_photo_position:80},fails.slice(0,3),r.id,1),/test_fail2/)
 const draw={...round,winner_caption:'תיקו בין הקבוצות ללא אלופי מחזור'}
@@ -78,6 +83,26 @@ assert.equal(updated.revision,2)
 assert.equal((await one('select sum(points)::int as p from results')).p,0)
 await denied('stale result edit',()=>save(round,result,r.id,1),/התוצאה/)
 assert.equal((await save({...round,round_number:13},result,null,0,null)).count,4)
+await denied('delete tied lineup',()=>db.query('delete from training_sessions where id=$1',[a.id]),/Round already recorded/)
+const beforePractice=await snapshot()
+const temp={...session,round_number:14,team_count:3,selected_team_colors:['pink','blue','white']}
+const assigned=lineup.map((p,i)=>i===3?{...p,team_color:'white'}:p)
+const trial=await teams(temp,assigned)
+const remove=(target,version,order)=>one('delete from training_sessions where id=$1 and round_number=14 and revision=$2 and opening_order is not distinct from $3::text[] returning id',target,version,order)
+const order='{blue,pink,white}'
+await db.query('update training_sessions set opening_order=$1 where id=$2',[order,trial.id])
+await db.exec("set vra.test='no'")
+assert.equal(await remove(trial.id,1,order),undefined)
+await db.exec("set vra.test='yes'")
+assert.equal(await remove(trial.id,2,order),undefined)
+assert.equal(await remove(trial.id,1,null),undefined)
+assert.equal((await remove(trial.id,1,order)).id,trial.id)
+assert.equal(await snapshot(),beforePractice)
+await denied('result after deletion',()=>save({...round,round_number:14},result,null,0,trial),/החלוקה/)
+const replacement=await teams(temp,assigned)
+assert.equal(await remove(trial.id,1,null),undefined)
+assert.equal((await remove(replacement.id,1,null)).id,replacement.id)
+assert.equal(await snapshot(),beforePractice)
 console.log('PASS',passed,'unchanged failure paths, saves, revisions, draw, manual result and reapplying SQL')
 await db.exec("reset role")
 const backup=await db.dumpDataDir()

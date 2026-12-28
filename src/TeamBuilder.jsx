@@ -1,6 +1,7 @@
 import { avatarFallback, today, loadPages } from './field'
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { supabase } from './supabase'
+import LineupRemoval from './LineupRemoval'
 import OpeningDraw from './OpeningDraw'
 import { isGuestPlayer, guestLevel, guestSkillProfile, guestDisplayName, guestBadge } from './guestPlayers'
 import { readDraft as readSavedDraft, saveDraft, clearDraft, hasMeaningfulTeamDraft, formatDraftTime } from './adminDrafts'
@@ -26,6 +27,10 @@ export const TEAM_COLORS = [
   { key: 'yellow', name: 'צהוב' },
   { key: 'green', name: 'ירוק' },
 ]
+
+export function defaultKits(count) {
+  return ['pink','blue','white','yellow','cyan','green'].slice(0,count)
+}
 
 export const RATING_FIELDS = [
   { key: 'technical', label: 'יכולת טכנית' },
@@ -523,7 +528,17 @@ export function RatingEditor({ player, initialRating, onClose, onSaved = () => {
   )
 }
 
-export function TeamHistoryPanel({ players = [], onEdit = null }) {
+export function TeamHistoryPanel({ players = [], rounds = [], ready = false, onEdit = null }) {
+  const [removal,setRemoval] = useState(null)
+  const [notice,setNotice] = useState('')
+  function removed(session) {
+    setSessions(list=>list.filter(row=>row.id!==session.id))
+    setAssignments(list=>list.filter(row=>row.session_id!==session.id))
+    setExpandedId(null)
+    setRemoval(null)
+    setNotice(`חלוקת מחזור ${session.round_number} נמחקה.${session.opening_order?' גם סדר המשחקים הוסר.':''}`)
+    requestAnimationFrame(()=>document.querySelector('.lineup-notice')?.scrollIntoView({block:'center'}))
+  }
   const [sessions, setSessions] = useState([])
   const [assignments, setAssignments] = useState([])
   const [expandedId, setExpandedId] = useState(null)
@@ -559,12 +574,15 @@ export function TeamHistoryPanel({ players = [], onEdit = null }) {
 
   if (loading) return <div className="empty card">טוען היסטוריית חלוקות…</div>
   if (error) return <div className="notice error-box">שגיאה: {error}</div>
-  if (!sessions.length) return <div className="empty card">עדיין לא נשמרה חלוקת כוחות.</div>
 
   return (
     <div className="tb-admin-history-list">
+      {notice && <div role="status" className="status lineup-notice">{notice}</div>}
+      {!sessions.length && <div className="empty card">אין חלוקות שמורות.</div>}
+      {removal && <LineupRemoval session={removal} onClose={()=>setRemoval(null)} onRemoved={removed}/>}
       {sessions.map(session => {
         const rows = assignments.filter(a => a.session_id === session.id)
+        const played = rounds.some(r=>Number(r.round_number)===Number(session.round_number))
         return (
           <article className="card tb-admin-history-card" key={session.id}>
             <button type="button" className="tb-admin-history-summary" onClick={() => setExpandedId(expandedId === session.id ? null : session.id)}>
@@ -589,6 +607,9 @@ export function TeamHistoryPanel({ players = [], onEdit = null }) {
                   </div>
                 ))}
                 </div>
+                {ready && session.status==='confirmed' && session.round_number>0 && (played
+                  ? <p className="lineup-locked">נשמרה תוצאה למחזור הזה, לכן החלוקה מוגנת ממחיקה.</p>
+                  : <button className="lineup-delete" type="button" onClick={()=>setRemoval(session)}>מחיקת חלוקת מחזור {session.round_number}</button>)}
               </>
             )}
           </article>
@@ -601,26 +622,38 @@ export function TeamHistoryPanel({ players = [], onEdit = null }) {
 const isCoach = (p) => String(p?.name || '').trim().replace(/\s+/g, ' ') === 'דניאל לשר'
 export const hasTeamDraft = () => hasMeaningfulTeamDraft(readSavedDraft('football-team-draft', {}))
 const readDraft = () => readSavedDraft('football-team-draft', {})
-export default function TeamBuilder({ players = [], rounds = [], editSessionId = null, onDraftRisk = () => {}, onResult = null }) {
+const demoPlayers = Array.from({length:20},(_,i)=>({
+  id:'demo-'+i, name:'שחקן '+String(i+1).padStart(2,'0'), is_active:true,
+}))
+const demoRatings = Object.fromEntries(demoPlayers.map((p,i)=>[p.id,{
+  ...emptyRating,technical:3+(i*3)%7,passing:4+(i*5)%6,defense:3+i%7,
+  speed:4+i%6,attack:3+(i*4)%7,goalkeeper:4+i%5,
+}]))
+
+export default function TeamBuilder({ players = [], rounds = [], editSessionId = null, onDraftRisk = () => {}, onResult = null, exitDemo = null }) {
+  const demo = Boolean(exitDemo)
+  const [demoOpen,setDemoOpen] = useState(false)
+  const [preview,setPreview] = useState(null)
+  function switchDemo(active) {
+    setDemoOpen(active)
+    window.scrollTo(0,0)
+  }
   const handledDirectEdit = useRef(null)
   const pitch = useRef(null)
   const vacantTeamRef = useRef(null)
-  const [initialDraft] = useState(() => {
-    const saved = readDraft()
-    return saved
-  })
+  const [initialDraft] = useState(() => demo ? {selectedIds:demoPlayers.map(p=>p.id)} : readDraft())
   const activePlayers = useMemo(() => players.filter(p => !p.deleted_at && (p.is_active || isGuestPlayer(p))).sort((a,b) => {
     const tier = p => isGuestPlayer(p) ? 2 : isCoach(p) ? 1 : 0
     return tier(a) - tier(b) ||
       (isGuestPlayer(a) && isGuestPlayer(b) ? guestLevel(a) - guestLevel(b) : 0) ||
       String(a.name).localeCompare(String(b.name),'he')
   }), [players])
-  const [ratings, setRatings] = useState({})
+  const [ratings, setRatings] = useState(demo ? demoRatings : {})
   const [sessions, setSessions] = useState([])
   const [assignments, setAssignments] = useState([])
   const [selectedIds, setSelectedIds] = useState(initialDraft.selectedIds || [])
   const [teamCount, setTeamCount] = useState(initialDraft.teamCount || 4)
-  const [selectedColorKeys, setSelectedColorKeys] = useState(initialDraft.selectedColorKeys || TEAM_COLORS.slice(0,4).map(t => t.key))
+  const [selectedColorKeys, setSelectedColorKeys] = useState(initialDraft.selectedColorKeys || defaultKits(teamCount))
   const [preferredSize, setPreferredSize] = useState(initialDraft.preferredSize || 5)
   const [sessionDate, setSessionDate] = useState(initialDraft.sessionDate || today())
   const [roundNumber, setRoundNumber] = useState(initialDraft.roundNumber || 1)
@@ -678,7 +711,7 @@ export default function TeamBuilder({ players = [], rounds = [], editSessionId =
     setHydrated(true)
   },[loading,loadFailed,hydrated,players,activePlayers,initialDraft,ratings])
   useEffect(() => {
-    if (!hydrated || loading || loadFailed) return
+    if (demo || !hydrated || loading || loadFailed) return
     const compact = draftTeams && Object.fromEntries(Object.entries(draftTeams).map(([key,list])=>[key,list.map(p=>p.id)]))
     const ok = hasMeaningfulTeamDraft({selectedIds,draftTeams,editingSessionId}) ?
       saveDraft('football-team-draft', { selectedIds, teamCount, selectedColorKeys, preferredSize, sessionDate, roundNumber, draftTeams:compact, balanceScore, editingSessionId, generationMode, lockedColorKeys, pair, editRevision }) :
@@ -689,11 +722,12 @@ export default function TeamBuilder({ players = [], rounds = [], editSessionId =
   useEffect(()=>{setShowConfirmation(false)},[draftTeams, selectedIds, pair, teamCount, roundNumber, sessionDate])
   function forgetPair() {setPair({});vacantTeamRef.current=null}
   function exitAllocation() {
+    if (demo) return exitDemo()
     if (!window.confirm('לצאת מחלוקת הכוחות ולמחוק את כל הבחירות והשינויים שלא נשמרו? חלוקות שכבר אושרו יישארו ללא שינוי.')) return
     forgetPair()
     setSelectedIds([])
     setTeamCount(4)
-    setSelectedColorKeys(TEAM_COLORS.slice(0, 4).map(t => t.key))
+    setSelectedColorKeys(defaultKits(4))
     setPreferredSize(5)
     setSessionDate(today())
     setRoundNumber(nextRoundNumber)
@@ -710,9 +744,10 @@ export default function TeamBuilder({ players = [], rounds = [], editSessionId =
     clearDraft('football-team-draft')
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
-  function cancelEdit() { forgetPair(); setEditingSessionId(null); setDraftTeams(null); setBalanceScore(null); setSelectedIds([]); setUndoStack([]); setLockedColorKeys([]); setShowConfirmation(false); setRoundNumber(nextRoundNumber); setMessage('העריכה בוטלה. החלוקה השמורה לא השתנתה.') }
+  function cancelEdit() { setSelectedColorKeys(defaultKits(teamCount)); forgetPair(); setEditingSessionId(null); setDraftTeams(null); setBalanceScore(null); setSelectedIds([]); setUndoStack([]); setLockedColorKeys([]); setShowConfirmation(false); setRoundNumber(nextRoundNumber); setMessage('העריכה בוטלה. החלוקה השמורה לא השתנתה.') }
 
   async function loadPrivateData() {
+    if (demo) { setLoading(false); return }
     setLoading(true)
     setLoadFailed(false)
     const [ratingsRes, sessionsRes] = await Promise.all([
@@ -750,7 +785,7 @@ export default function TeamBuilder({ players = [], rounds = [], editSessionId =
   }, [sessions, rounds])
 
   useEffect(() => {
-    if (!hydrated || loading || loadFailed || editingSessionId) return
+    if (demo || !hydrated || loading || loadFailed || editingSessionId) return
     if (Number(roundNumber) < nextRoundNumber) {
       if (selectedIds.length || draftTeams) {
         setMessage('המחזור שבטיוטה כבר נשמר. בחר מחזור חדש או חזור להיסטוריה לפני אישור.')
@@ -759,7 +794,7 @@ export default function TeamBuilder({ players = [], rounds = [], editSessionId =
       forgetPair()
       setSelectedIds([])
       setTeamCount(4)
-      setSelectedColorKeys(TEAM_COLORS.slice(0, 4).map(t => t.key))
+      setSelectedColorKeys(defaultKits(4))
       setPreferredSize(5)
       setDraftTeams(null)
       setBalanceScore(null)
@@ -800,6 +835,7 @@ export default function TeamBuilder({ players = [], rounds = [], editSessionId =
     const count = Number(nextCount)
     setTeamCount(count)
     setSelectedColorKeys(prev => {
+      if (count===3 || count===4) return defaultKits(count)
       const kept = TEAM_COLORS.filter(t => prev.includes(t.key)).map(t => t.key).slice(0, count)
       const missing = TEAM_COLORS.map(t => t.key).filter(key => !kept.includes(key))
       return [...kept, ...missing.slice(0, Math.max(0, count - kept.length))]
@@ -1004,6 +1040,12 @@ export default function TeamBuilder({ players = [], rounds = [], editSessionId =
       return
     }
     if (!draftTeams) return
+    if (demo) {
+      setShowConfirmation(false)
+      setPreview({demo:true,status:'confirmed',team_count:teamCount,selected_team_colors:activeTeamDefs.map(t=>t.key)})
+      window.scrollTo(0,0)
+      return
+    }
     setSaving(true)
     setMessage('')
 
@@ -1053,6 +1095,7 @@ export default function TeamBuilder({ players = [], rounds = [], editSessionId =
     setLockedColorKeys([])
     clearDraft('football-team-draft')
     setSavedNumber(number)
+    if (teamCount===3 || teamCount===4) setSelectedColorKeys(defaultKits(teamCount))
     await loadPrivateData()
     if (!wasEditing) {
       setRoundNumber(number + 1)
@@ -1090,7 +1133,7 @@ export default function TeamBuilder({ players = [], rounds = [], editSessionId =
     const rows = assignments.filter(a => a.session_id === session.id)
     const savedColors = TEAM_COLORS.filter(t => rows.some(r => r.team_color === t.key)).map(t => t.key)
     const savedTeamCount = Number(session.team_count || savedColors.length || 4)
-    const finalColors = savedColors.length ? savedColors : TEAM_COLORS.slice(0, savedTeamCount).map(t => t.key)
+    const finalColors = savedColors.length ? savedColors : defaultKits(savedTeamCount)
     const nextTeams = Object.fromEntries(finalColors.map(key => [key, []]))
     rows.sort((a, b) => (a.team_position || 0) - (b.team_position || 0)).forEach(row => {
       const player = activePlayers.find(p => p.id === row.player_id)
@@ -1113,6 +1156,18 @@ export default function TeamBuilder({ players = [], rounds = [], editSessionId =
   }
 
 
+  // The live editor stays mounted in memory, including any unsaved edits.
+  if (demoOpen) return <TeamBuilder players={demoPlayers} exitDemo={()=>switchDemo(false)}/>
+  const demoHeader = demo && <div className="lineup-demo-head">
+    <div><strong>מצב הדגמה</strong><small>שחקני דמה · ללא שמירה</small></div>
+    <button type="button" onClick={exitDemo}>יציאה מהדגמה</button>
+  </div>
+  if (preview) return <section className="team-builder">
+    {demoHeader}
+    <div className="status">החלוקה מוכנה · {selectedIds.length} שחקנים · {teamCount} קבוצות</div>
+    <OpeningDraw session={preview} colors={TEAM_COLORS}/>
+    <button type="button" className="secondary demo-edit" onClick={()=>setPreview(null)}>חזרה לחלוקה</button>
+  </section>
   if (loadFailed) return <section className="team-builder"><div className="notice error-box" role="alert">לא התקבלו כל נתוני החלוקה. הטיוטה נשמרה ללא שינוי. <button type="button" onClick={()=>void loadPrivateData()}>נסה שנית</button></div></section>
   return (
     <section className="team-builder">
@@ -1127,6 +1182,18 @@ export default function TeamBuilder({ players = [], rounds = [], editSessionId =
         session={drawSession} colors={TEAM_COLORS}
         onSaved={order=>setSessions(list=>list.map(s=>s.id===drawSession.id ? {...s,opening_order:order} : s))}/>}
       {savedNumber && !rounds.some(r=>Number(r.round_number)===savedNumber) && onResult && !editingSessionId && !selectedIds.length && <button className="primary vra-finish" onClick={()=>onResult(savedNumber)}>לעדכון תוצאת מחזור {savedNumber} ←</button>}
+      {demo ? <>
+        {demoHeader}
+        <div className="demo-controls">
+          <strong>לכמה קבוצות לחלק?</strong>
+          <div>{[3,4].map(n=><button key={n} type="button" aria-pressed={teamCount===n} onClick={()=>changeTeamCount(n)}>{n} קבוצות</button>)}</div>
+          <button type="button" className="primary" disabled={generating} onClick={generate}>{generating?'מחשב…':'צור חלוקה לדוגמה'}</button>
+          <small>נבחרו {selectedIds.length} שחקנים. אפשר לשנות את הבחירה למטה.</small>
+        </div>
+      </> : <>
+      <button type="button" className="lineup-demo" disabled={saving || generating || loading} onClick={()=>switchDemo(true)}>
+        <b>מצב הדגמה</b><span>חלוקה והגרלה בלי שמירה ←</span>
+      </button>
       <div className="card tb-round-setup">
         <div><span className="eyebrow">שלב 1</span><h2>מחזור ותאריך</h2><p>{editingSessionId ? 'עריכת מחזור שמור דרך הארכיון. מספר המחזור נעול.' : `מחזור חדש מתחיל ב־${nextRoundNumber}. מחזורים קודמים נעולים לעריכה דרך הארכיון.`}</p></div>
         <div className="tb-round-fields">
@@ -1139,6 +1206,7 @@ export default function TeamBuilder({ players = [], rounds = [], editSessionId =
         </div>
       </div>
 
+      </>}
       <div className="card tb-attendance">
         <div className="tb-list-head">
           <div><span className="eyebrow">שלב 2</span><h2>מי הגיע למגרש?</h2></div>
@@ -1171,7 +1239,7 @@ export default function TeamBuilder({ players = [], rounds = [], editSessionId =
           <span className="eyebrow">שלב 3</span>
           <h2>כמות קבוצות</h2>
           <div className="tb-size-buttons tb-team-count-buttons">
-            {[2, 3, 4, 5, 6].map(count => <button type="button" className={teamCount === count ? 'selected' : ''} key={count} onClick={() => changeTeamCount(count)}>{count}</button>)}
+            {(demo ? [3,4] : [2, 3, 4, 5, 6]).map(count => <button type="button" className={teamCount === count ? 'selected' : ''} key={count} onClick={() => changeTeamCount(count)}>{count}</button>)}
           </div>
         </div>
         <div className="tb-selection-summary">
@@ -1245,7 +1313,7 @@ export default function TeamBuilder({ players = [], rounds = [], editSessionId =
 
           <button className="vra-pitch-button" type="button" onClick={()=>pitch.current?.showModal()}>הצגה במגרש · שמות וצבעים בלבד</button>
           <dialog className="vra-pitch" ref={pitch} aria-labelledby="pitch-title">
-            <header><div><small>ותיקי רמת אפעל · טיוטה</small><h2 id="pitch-title">מחזור {roundNumber} · {selectedIds.length} שחקנים</h2></div>
+            <header><div><small>ותיקי רמת אפעל · {demo?'הדגמה':'טיוטה'}</small><h2 id="pitch-title">מחזור {roundNumber} · {selectedIds.length} שחקנים</h2></div>
               <button type="button" onClick={()=>pitch.current.close()}>חזרה לעריכה</button></header>
             <div>{activeTeamDefs.map(team=><section key={team.key}>
               <h3><i className={'vra-'+team.key}/>{team.name}</h3>
@@ -1282,14 +1350,14 @@ export default function TeamBuilder({ players = [], rounds = [], editSessionId =
             <button type="button" className="secondary" disabled={!undoStack.length} onClick={undoLast}>↶ בטל פעולה אחרונה</button>
             {editingSessionId && <button type="button" className="secondary" disabled={saving} onClick={cancelEdit}>ביטול עריכה</button>}
             <button type="button" className="secondary" disabled={generating} onClick={generate}>{generating ? 'מחשב…' : '↻ צור חלוקה אחרת'}</button>
-            <button type="button" className="tb-exit-allocation" disabled={saving || generating} onClick={exitAllocation}>✕ יציאה מחלוקה</button>
-            <button type="button" className="primary compact" disabled={saving} onClick={confirmTeams}>{saving ? 'שומר…' : editingSessionId ? '✓ שמירת השינויים' : '✓ אישור ושמירת החלוקה'}</button>
+            <button type="button" className="tb-exit-allocation" disabled={saving || generating} onClick={exitAllocation}>{demo?'יציאה מהדגמה':'✕ יציאה מחלוקה'}</button>
+            <button type="button" className="primary compact" disabled={saving} onClick={confirmTeams}>{demo ? 'אישור חלוקת הדגמה' : saving ? 'שומר…' : editingSessionId ? '✓ שמירת השינויים' : '✓ אישור ושמירת החלוקה'}</button>
           </div>
-          {showConfirmation && <div className="card tb-confirm-summary" role="dialog" aria-label="אישור חלוקה"><h3>סיכום לפני שמירה</h3><p>מחזור {roundNumber} · {sessionDate} · {selectedIds.length} שחקנים · {teamCount} קבוצות</p><p>{activeTeamDefs.map(t => `${t.name}: ${draftTeams[t.key]?.length || 0}`).join(' | ')}</p><p>קבוצות עם שחקן נוסף מותרות כאשר מספר השחקנים אינו מתחלק באופן שווה.</p><button type="button" className="secondary" onClick={() => setShowConfirmation(false)}>חזרה לעריכה</button> <button type="button" className="primary compact" onClick={confirmTeams} disabled={saving}>{saving ? 'שומר…' : 'אשר ושמור סופית'}</button></div>}
+          {showConfirmation && <div className="card tb-confirm-summary" role="dialog" aria-label="אישור חלוקה"><h3>{demo?'הדגמה בלבד · ללא שמירה':'סיכום לפני שמירה'}</h3><p>{!demo && <>מחזור {roundNumber} · {sessionDate} · </>} {selectedIds.length} שחקנים · {teamCount} קבוצות</p><p>{activeTeamDefs.map(t => `${t.name}: ${draftTeams[t.key]?.length || 0}`).join(' | ')}</p><p>קבוצות עם שחקן נוסף מותרות כאשר מספר השחקנים אינו מתחלק באופן שווה.</p><button type="button" className="secondary" onClick={() => setShowConfirmation(false)}>חזרה לעריכה</button> <button type="button" className="primary compact" onClick={confirmTeams} disabled={saving}>{demo ? 'אישור ומעבר להגרלה' : saving ? 'שומר…' : 'אשר ושמור סופית'}</button></div>}
         </div>
       )}
 
-      <div className="card tb-history">
+      {!demo && <div className="card tb-history">
         <div className="tb-history-head"><div><span className="eyebrow">היסטוריה</span><h2>חלוקות ממחזורים קודמים</h2></div><small>המערכת משתמשת בהיסטוריה כדי לצמצם חזרה על אותם הרכבים.</small></div>
         {!sessions.length ? <div className="empty">עדיין לא נשמרה חלוקת כוחות.</div> : (
           <div className="tb-history-table">
@@ -1306,7 +1374,7 @@ export default function TeamBuilder({ players = [], rounds = [], editSessionId =
             ))}
           </div>
         )}
-      </div>
+      </div>}
 
       {viewRatingPlayer && (
         <RatingEditor
